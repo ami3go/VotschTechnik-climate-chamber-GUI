@@ -1,0 +1,369 @@
+"""MC-04: the set of chambers this server controls, changeable while running.
+
+Sources, in order:
+
+1. **environment** — a complete ``CHAMBER_HIL_*`` process configuration (scripts,
+   hardware tests). Pinned: it cannot be removed from the browser, and an
+   invalid environment still refuses server start exactly as before.
+2. **catalogue** — ``chambers.json`` maintained from the Chambers page (or a
+   migrated legacy ``chamber_settings.json``). A broken entry or an
+   unreachable chamber is shown as offline and never stops the server or the
+   other chambers.
+3. **default** — one simulator (``demo-chamber``) when nothing else exists.
+
+Add/remove/retry are ADMIN actions with password re-authentication and an
+audit record. Removal never silently abandons an energized chamber: it is
+refused during a profile run and requires STOP plus a fresh GOOD STOPPED
+readback first.
+"""
+from __future__ import annotations
+
+import asyncio
+import threading
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Callable, Mapping
+
+from chamber_web.adapters.registry import AdapterRegistry, default_adapter_registry
+from chamber_web.domain.chamber import (
+    ChamberSafetyError, OperationState, ReadingQuality,
+)
+from chamber_web.hil.chamber_catalog import catalog_path, load_catalog, save_catalog
+from chamber_web.hil.chamber_settings import (
+    _HIL_ENV_KEYS, ChamberSettings, effective_hil_environment, settings_path,
+)
+from chamber_web.composition.chamber_runtime import ChamberRuntime, chamber_environment
+from chamber_web.services.ownership import max_chambers_per_process
+
+DEFAULT_SIMULATOR_ID = "demo-chamber"
+
+
+@dataclass
+class ChamberSlot:
+    chamber_id: str
+    adapter_key: str
+    label: str
+    source: str  # environment | catalogue | default
+    settings: ChamberSettings | None
+    runtime: ChamberRuntime | None = None
+    error: str = ""
+
+    @property
+    def removable(self) -> bool:
+        return self.source != "environment"
+
+    @property
+    def online(self) -> bool:
+        return self.runtime is not None and not self.error
+
+
+class ChamberRegistry:
+    def __init__(self, *, security, deployment_policy, process_env: Mapping[str, str],
+                 adapters: AdapterRegistry | None = None,
+                 catalogue: Path | None = None, legacy_settings: Path | None = None,
+                 runtime_options: dict | None = None,
+                 security_provider: Callable | None = None):
+        self._security = security
+        self._security_provider = security_provider or (lambda: self._security)
+        self._policy = deployment_policy
+        self._process_env = dict(process_env)
+        self._adapters = adapters or default_adapter_registry()
+        self._catalogue_path = catalogue
+        self._legacy_path = legacy_settings
+        self._options = dict(runtime_options or {})
+        self._lock = threading.RLock()
+        self._mutation = asyncio.Lock()
+        self._slots: dict[str, ChamberSlot] = {}
+        self._catalogue_error = ""
+        self._started = False
+        self._load()
+
+    # --- construction --------------------------------------------------------
+    def _build(self, slot: ChamberSlot, env: Mapping[str, str], *, connect: bool) -> ChamberRuntime:
+        return ChamberRuntime.build(
+            adapter_key=slot.adapter_key, chamber_id=slot.chamber_id, env=env,
+            process_env=self._process_env, security=self._security_provider(),
+            deployment_policy=self._policy, label=slot.label, source=slot.source,
+            removable=slot.removable, adapters=self._adapters, connect=connect,
+            **self._options)
+
+    def _entry_env(self, settings: ChamberSettings, *, migrated: bool) -> Mapping[str, str]:
+        if migrated:
+            # Legacy single-chamber file: keep its exact historical precedence
+            # (explicit CHAMBER_H02_*/CHAMBER_LAB_* process variables win).
+            env, _ = effective_hil_environment(self._process_env, self._legacy_path)
+            return env
+        return chamber_environment(self._process_env, {
+            **settings.hil_environment(), **settings.h02_environment(),
+            **settings.lab_environment()})
+
+    def _load(self) -> None:
+        env_chamber = any(self._process_env.get(k, "").strip() for k in _HIL_ENV_KEYS)
+        if env_chamber:
+            slot = ChamberSlot(
+                self._process_env.get("CHAMBER_HIL_CHAMBER_ID", "").strip() or "hil-votsch",
+                "votsch", "", "environment", None)
+            # Explicit operator environment: invalid still refuses start.
+            runtime = self._build(slot, self._process_env, connect=True)
+            slot.chamber_id, slot.runtime = runtime.chamber_id, runtime
+            slot.label = runtime.label
+            self._slots[slot.chamber_id] = slot
+        try:
+            entries, migrated = load_catalog(
+                self._catalogue_path or catalog_path(),
+                legacy_path=self._legacy_path or settings_path())
+            if env_chamber and migrated:
+                # As before: process CHAMBER_HIL_* wins over the legacy file.
+                entries, migrated = [], False
+        except ChamberSafetyError as exc:
+            entries, migrated = [], False
+            self._catalogue_error = str(exc)
+        for settings in entries:
+            self._add_loaded(settings, migrated=migrated)
+        if not any(slot.online for slot in self._slots.values()) and \
+                DEFAULT_SIMULATOR_ID not in self._slots:
+            # Nothing usable (empty, unreadable or all-offline catalogue): keep
+            # the server and the Chambers page available on the clearly
+            # labelled simulator. Offline chambers stay listed with their
+            # reason; no physical chamber is ever substituted or contacted.
+            settings = ChamberSettings(chamber_type="simulator",
+                                       chamber_id=DEFAULT_SIMULATOR_ID,
+                                       label="Simulator")
+            slot = ChamberSlot(DEFAULT_SIMULATOR_ID, "simulator", "Simulator",
+                               "default", settings)
+            slot.runtime = self._build(slot, self._entry_env(settings, migrated=False),
+                                       connect=True)
+            self._slots[slot.chamber_id] = slot
+        if not any(slot.online for slot in self._slots.values()):
+            raise ChamberSafetyError(
+                self._catalogue_error or "No chamber could be configured")
+
+    def _add_loaded(self, settings: ChamberSettings, *, migrated: bool) -> None:
+        slot = ChamberSlot(settings.chamber_id, settings.chamber_type,
+                           settings.label or settings.chamber_id, "catalogue", settings)
+        if slot.chamber_id in self._slots:
+            slot.error = "Duplicate chamber id; entry ignored"
+            self._slots[f"{slot.chamber_id}~dup{len(self._slots)}"] = slot
+            return
+        self._slots[slot.chamber_id] = slot
+        try:
+            settings.validate()
+            self._check_unique(settings, ignore=slot.chamber_id)
+            slot.runtime = self._build(slot, self._entry_env(settings, migrated=migrated),
+                                       connect=True)
+        except Exception as exc:  # isolate: this chamber only
+            slot.runtime = None
+            slot.error = f"{type(exc).__name__}: {exc}"
+
+    def _check_unique(self, settings: ChamberSettings, *, ignore: str | None = None) -> None:
+        for other in self.slots():
+            if other.chamber_id == ignore:
+                continue
+            if other.chamber_id == settings.chamber_id:
+                raise ChamberSafetyError(f"Chamber id {settings.chamber_id!r} is already used")
+            hil = other.runtime.hil if other.runtime is not None else None
+            if settings.is_simulated:
+                continue
+            address = hil.address if hil else (other.settings.address if other.settings else "")
+            serial = hil.expected_serial if hil else (
+                other.settings.expected_serial if other.settings else "")
+            if address and address == settings.address:
+                raise ChamberSafetyError(
+                    f"Chamber {other.chamber_id!r} already uses address {address}")
+            if serial and serial == settings.expected_serial:
+                raise ChamberSafetyError(
+                    f"Chamber {other.chamber_id!r} already uses serial {serial}")
+
+    # --- read API --------------------------------------------------------------
+    def slots(self) -> tuple[ChamberSlot, ...]:
+        with self._lock:
+            return tuple(self._slots.values())
+
+    def online(self) -> tuple[ChamberRuntime, ...]:
+        return tuple(s.runtime for s in self.slots() if s.online)
+
+    @property
+    def adapters(self) -> AdapterRegistry:
+        return self._adapters
+
+    @property
+    def catalogue_error(self) -> str:
+        return self._catalogue_error
+
+    def default_id(self) -> str:
+        online = self.online()
+        if online:
+            return online[0].chamber_id
+        return self.slots()[0].chamber_id
+
+    def has(self, chamber_id: str) -> bool:
+        with self._lock:
+            slot = self._slots.get(chamber_id)
+        return slot is not None and slot.online
+
+    def get(self, chamber_id: str) -> ChamberRuntime:
+        with self._lock:
+            slot = self._slots.get(chamber_id)
+        if slot is None:
+            raise ChamberSafetyError(f"Chamber {chamber_id!r} is not configured")
+        if not slot.online:
+            raise ChamberSafetyError(
+                f"Chamber {chamber_id!r} is offline: {slot.error or 'not connected'}")
+        return slot.runtime
+
+    def slot(self, chamber_id: str) -> ChamberSlot:
+        with self._lock:
+            slot = self._slots.get(chamber_id)
+        if slot is None:
+            raise ChamberSafetyError(f"Chamber {chamber_id!r} is not configured")
+        return slot
+
+    # --- lifecycle --------------------------------------------------------------
+    async def start_all(self) -> None:
+        self._started = True
+        for slot in self.slots():
+            await self._start_slot(slot)
+
+    async def _start_slot(self, slot: ChamberSlot) -> None:
+        if slot.runtime is None or not self._started:
+            return
+        try:
+            await slot.runtime.start()
+        except Exception as exc:
+            slot.error = f"Start failed: {type(exc).__name__}: {exc}"
+            if slot.source == "environment":
+                raise
+
+    async def close_all(self) -> None:
+        for slot in reversed(self.slots()):
+            if slot.runtime is not None:
+                try:
+                    await slot.runtime.close()
+                except Exception:
+                    pass  # best effort; each controller keeps its fenced lease
+
+    # --- administration -----------------------------------------------------------
+    def _persist(self) -> None:
+        entries = [s.settings for s in self.slots()
+                   if s.source in ("catalogue", "default") and s.settings is not None
+                   and "~dup" not in s.chamber_id]
+        save_catalog(entries, self._catalogue_path or catalog_path())
+        with self._lock:
+            for slot in self._slots.values():
+                if slot.source == "default":
+                    slot.source = "catalogue"
+
+    def _admin(self, session, csrf, password):
+        return self._security_provider().reauthenticate_admin(session, csrf, password)
+
+    def _audit(self, admin, action, result, chamber_id=None, detail=""):
+        self._security_provider().audit(admin, action, result,
+                                        chamber_id=chamber_id, detail=detail)
+
+    async def add(self, session, csrf, password: str, settings: ChamberSettings) -> ChamberSlot:
+        """Validate, save and connect a new chamber. Invalid input is never saved."""
+        admin = self._admin(session, csrf, password)
+        async with self._mutation:
+            try:
+                if self._catalogue_error:
+                    raise ChamberSafetyError(
+                        "Chamber catalogue is unreadable; fix it before adding chambers")
+                settings.validate()
+                self._check_unique(settings)
+                if len([s for s in self.slots() if s.runtime is not None]) >= max_chambers_per_process():
+                    raise ChamberSafetyError(
+                        f"At most {max_chambers_per_process()} chambers (CHAMBER_MAX_CHAMBERS)")
+                stamped = replace(settings, label=settings.label.strip(),
+                                  saved_by=admin.username)
+                slot = ChamberSlot(stamped.chamber_id, stamped.chamber_type,
+                                   stamped.label or stamped.chamber_id, "catalogue", stamped)
+                env = self._entry_env(stamped, migrated=False)
+                # Rules only (no device I/O): a refusal leaves nothing saved.
+                probe = await asyncio.to_thread(self._build, slot, env, connect=False)
+                slot.chamber_id = probe.chamber_id
+            except Exception as exc:
+                self._audit(admin, "chamber.add", "DENIED",
+                            chamber_id=getattr(settings, "chamber_id", None), detail=str(exc))
+                raise
+            with self._lock:
+                self._slots[slot.chamber_id] = slot
+            self._persist()
+            self._audit(admin, "chamber.add", "SUCCESS", chamber_id=slot.chamber_id,
+                        detail=f"{slot.adapter_key} {slot.label}")
+            await self._connect_slot(slot, env)
+            return slot
+
+    async def _connect_slot(self, slot: ChamberSlot, env) -> None:
+        try:
+            slot.runtime = await asyncio.to_thread(self._build, slot, env, connect=True)
+            slot.error = ""
+        except Exception as exc:
+            slot.runtime = None
+            slot.error = f"{type(exc).__name__}: {exc}"
+            return
+        await self._start_slot(slot)
+
+    async def retry(self, session, csrf, password: str, chamber_id: str) -> ChamberSlot:
+        admin = self._admin(session, csrf, password)
+        async with self._mutation:
+            slot = self.slot(chamber_id)
+            if slot.online or slot.settings is None or "~dup" in chamber_id:
+                return slot
+            try:
+                slot.settings.validate()
+                self._check_unique(slot.settings, ignore=chamber_id)
+            except Exception as exc:
+                slot.error = f"{type(exc).__name__}: {exc}"
+                self._audit(admin, "chamber.retry", "DENIED", chamber_id=chamber_id,
+                            detail=str(exc))
+                raise
+            await self._connect_slot(slot, self._entry_env(slot.settings, migrated=False))
+            self._audit(admin, "chamber.retry", "SUCCESS" if slot.online else "FAILED",
+                        chamber_id=chamber_id, detail=slot.error)
+            return slot
+
+    async def remove(self, session, csrf, password: str, chamber_id: str) -> None:
+        """STOP, verify STOPPED, close and forget one chamber."""
+        admin = self._admin(session, csrf, password)
+        async with self._mutation:
+            try:
+                slot = self.slot(chamber_id)
+                if not slot.removable:
+                    raise ChamberSafetyError(
+                        "This chamber is configured by the server environment and "
+                        "cannot be removed here")
+                if len(self.slots()) <= 1:
+                    raise ChamberSafetyError("Add another chamber before removing the last one")
+                if self._catalogue_error:
+                    raise ChamberSafetyError(
+                        "Chamber catalogue is unreadable; fix it before removing chambers")
+                runtime = slot.runtime
+                if runtime is not None:
+                    if runtime.profile_run_active():
+                        raise ChamberSafetyError(
+                            "A profile run is active on this chamber; stop it first")
+                    await asyncio.to_thread(self._stop_and_verify, runtime)
+            except Exception as exc:
+                self._audit(admin, "chamber.remove", "DENIED", chamber_id=chamber_id,
+                            detail=str(exc))
+                raise
+            if runtime is not None:
+                await runtime.close()
+            with self._lock:
+                self._slots.pop(chamber_id, None)
+            self._persist()
+            self._audit(admin, "chamber.remove", "SUCCESS", chamber_id=chamber_id,
+                        detail=slot.adapter_key)
+
+    @staticmethod
+    def _stop_and_verify(runtime: ChamberRuntime) -> None:
+        manager = runtime.manager
+        manager.stop(runtime.chamber_id)
+        snapshot = manager.status(runtime.chamber_id)
+        if not (snapshot.operation_state is OperationState.STOPPED
+                and snapshot.quality is ReadingQuality.GOOD):
+            raise ChamberSafetyError(
+                "STOP could not be verified (state "
+                f"{snapshot.operation_state.value}, {snapshot.quality.value}); "
+                "the chamber stays connected and supervised")
+

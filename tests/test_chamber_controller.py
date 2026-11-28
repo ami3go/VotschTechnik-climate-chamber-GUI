@@ -1,6 +1,7 @@
 """G04-A concurrency, STOP/fault fencing and mock-only regression tests."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,7 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from chamber_web.adapters.alternate_stub import AlternateStubBackend
 from chamber_web.adapters.fake import FakeBackend
@@ -469,16 +471,27 @@ class ControllerTests(unittest.TestCase):
         self.assertIn(("stop",), backend.log)
         manager.release_operator("device-1", token)
 
-    def test_v1_rejects_two_live_mock_controllers_even_with_distinct_ids(self):
+    def test_distinct_chambers_run_side_by_side_up_to_the_process_limit(self):
+        # MC-02: one controller per chamber_id, bounded per process.
         first = self.manager(CountingBackend("device-1"))
         other = ChamberManager(
             [ChamberConfig("device-2", "fake")],
             backend_factory=lambda cfg, **kwargs: CountingBackend(cfg.chamber_id),
             lease_directory=self.directory / "separate-lease-root",
         )
-        with self.assertRaisesRegex(ChamberSafetyError, "one active controller"):
-            other.connect("device-2")
+        other.connect("device-2")
         self.assertTrue(first.health("device-1").connected)
+        self.assertTrue(other.health("device-2").connected)
+        third = ChamberManager(
+            [ChamberConfig("device-3", "fake")],
+            backend_factory=lambda cfg, **kwargs: CountingBackend(cfg.chamber_id),
+            lease_directory=self.directory / "third-lease-root",
+        )
+        with patch.dict(os.environ, {"CHAMBER_MAX_CHAMBERS": "2"}), \
+                self.assertRaisesRegex(ChamberSafetyError, "At most 2 active chamber"):
+            third.connect("device-3")
+        self.assertTrue(first.health("device-1").connected)
+        other.disconnect("device-2")
 
     def test_wrong_id_and_second_manager_never_touch_backend(self):
         backend = CountingBackend("device-1")

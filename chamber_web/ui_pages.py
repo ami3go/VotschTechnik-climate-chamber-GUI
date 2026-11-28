@@ -21,6 +21,7 @@ from chamber_web.ui_state import project_capabilities, project_telemetry, safe_v
 # These are public navigation destinations, NOT permissions for control.
 NAV_ITEMS = (
     ("dashboard", "Dashboard", "/"),
+    ("precision_manufacturing", "Chambers", "/chambers"),
     ("description", "Profiles", "/profiles"),
     ("history", "Run History", "/history"),
     ("list_alt", "Logs", "/logs"),
@@ -98,11 +99,32 @@ def render_navigation(active: str, *, context: NavigationContext | None = None) 
     ui.label(context.label).classes("side-note access-label")
 
 
+# Composition-installed top-bar extension (MC-07 chamber selector). Pages
+# never import the composition root; it registers this callable instead.
+_header_extension: Callable[[], None] | None = None
+
+
+def install_header_extension(extension: Callable[[], None]) -> None:
+    if not callable(extension):
+        raise TypeError("Header extension must be callable")
+    global _header_extension
+    _header_extension = extension
+
+
+def render_header_extension() -> None:
+    if _header_extension is not None:
+        try:
+            _header_extension()
+        except Exception:
+            ui.label("Chamber selector unavailable").classes("text-xs text-orange-3")
+
+
 def render_header(service, *, title: str = "Climate Chamber"):
     with ui.row().classes("topbar"):
         with ui.column().classes("gap-0"):
             ui.label(title).classes("top-title")
             ui.label("Test Control Platform").classes("top-subtitle")
+        render_header_extension()
         with ui.column().classes("items-end gap-0"):
             mode_label = ui.label("SIMULATION · ERROR").classes("demo-status")
             identity_label = ui.label("Identity unavailable").classes("text-xs text-grey-4")

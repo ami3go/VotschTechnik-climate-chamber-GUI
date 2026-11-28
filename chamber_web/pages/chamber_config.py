@@ -80,6 +80,12 @@ def render_chamber_config_panel(discover_chambers: Callable | None = None) -> No
         except (TypeError, ValueError):
             ui.notify("Temperature limits must be numbers.", color="negative")
             return
+        from chamber_web.hil.chamber_catalog import catalog_path
+        if catalog_path().exists():
+            ui.notify("This server manages several chambers. Add or change chambers on "
+                      "the Chambers page; these legacy start-up settings are not used.",
+                      color="warning", multi_line=True)
+            return
         session, csrf = active_tokens()
         try:
             stored = await asyncio.to_thread(
@@ -239,6 +245,10 @@ def render_chamber_config_panel(discover_chambers: Callable | None = None) -> No
 
     with ui.column().classes("panel gap-3"):
         ui.label("Chamber configuration").classes("panel-heading")
+        ui.label(
+            "To control several chambers, or to add one without a restart, use the "
+            "Chambers page. This form edits the legacy start-up chamber only."
+        ).classes("text-sm text-blue-9")
         ui.label(
             "Changes take effect only after the server is restarted. The software "
             "envelope is a secondary guard: the chamber's own limits and emergency "

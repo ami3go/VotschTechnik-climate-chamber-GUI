@@ -1,0 +1,94 @@
+"""MC-07 NiceGUI smoke: add a chamber at runtime, switch to it, remove it.
+
+Simulation only; no hardware, network device or operator PIN.
+"""
+from __future__ import annotations
+
+from typing import Callable
+
+import pytest
+from nicegui.testing import User
+
+
+@pytest.fixture(autouse=True)
+def _loopback(monkeypatch):
+    original = User.open
+
+    async def open_local(self, path, *, clear_forward_history=True):
+        self.http_client.base_url = "http://127.0.0.1:8080"
+        return await original(self, path, clear_forward_history=clear_forward_history)
+    monkeypatch.setattr(User, "open", open_local)
+
+
+async def _login_admin(create_user, monkeypatch, tmp_path):
+    from chamber_web import main as application
+    from chamber_web.security import nicegui as security_ui
+    from chamber_web.security.auth import SecurityStore
+
+    store = SecurityStore(tmp_path / "security")
+    store.provision_factory_admin()
+    monkeypatch.setattr(security_ui, "_store", store)
+    monkeypatch.setattr(application._manual_service, "_security", store)
+    monkeypatch.setattr(application._manual_service._authorized, "_security", store)
+    monkeypatch.setenv("CHAMBER_SECURITY_DIR", str(tmp_path / "storage"))
+    user = create_user()
+    await user.open("/login")
+    user.find("Username").type("admin")
+    user.find("Password").type("admin")
+    user.find("Sign in").click()
+    await user.should_see("Signed in: admin (ADMIN)", retries=30)
+    return application, user
+
+
+async def test_admin_adds_simulator_without_restart_and_switches_to_it(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    application, user = await _login_admin(create_user, monkeypatch, tmp_path)
+    await user.open("/chambers")
+    await user.should_see("Chambers controlled by this server", retries=30)
+    await user.should_see("demo-chamber", retries=30)
+    user.find("Display name").type("Second rig")
+    user.find("Chamber ID (letters, digits, _ or -)").type("sim-2")
+    user.find("Current administrator password").type("admin")
+    user.find("Add chamber").click()
+    await user.should_see("Chamber sim-2 added and connected", retries=50)
+    registry = application.chamber_registry()
+    assert registry.has("sim-2")
+    assert (tmp_path / "storage" / "chambers.json").exists()
+    # Both chambers run side by side.
+    assert {s.chamber_id for s in registry.slots() if s.online} == {"demo-chamber", "sim-2"}
+    await user.should_see("Second rig", retries=30)
+    # With two chambers online the top-bar chamber selector is offered.
+    await user.open("/chambers")
+    from nicegui import ui
+    assert any(getattr(e, "props", {}).get("aria-label") == "Select chamber"
+               for e in user.find(ui.select).elements)
+    # Switch: the dashboard is now bound to the new chamber.
+    user.find(marker="open-sim-2").click()
+    await user.should_see("Backend: fake · sim-2", retries=50)
+
+
+async def test_viewer_sees_chambers_but_no_add_form(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    from chamber_web import main as application
+    from chamber_web.security import nicegui as security_ui
+    from chamber_web.security.auth import Role, SecurityStore
+
+    store = SecurityStore(tmp_path / "security")
+    store.bootstrap_admin("site_admin", "StrongAdminPassword#1")
+    admin = store.login("site_admin", "StrongAdminPassword#1")
+    store.create_user(admin.session, admin.csrf, "viewer_user", "ViewerPassword#12",
+                      Role.VIEWER)
+    monkeypatch.setattr(security_ui, "_store", store)
+    monkeypatch.setattr(application._manual_service, "_security", store)
+    monkeypatch.setattr(application._manual_service._authorized, "_security", store)
+    user = create_user()
+    await user.open("/login")
+    user.find("Username").type("viewer_user")
+    user.find("Password").type("ViewerPassword#12")
+    user.find("Sign in").click()
+    await user.should_see("Signed in: viewer_user (VIEWER)", retries=30)
+    await user.open("/chambers")
+    await user.should_see("demo-chamber", retries=30)
+    await user.should_see("Installed chamber drivers", retries=30)
+    await user.should_not_see("Add a chamber")
+    await user.should_not_see("Remove")

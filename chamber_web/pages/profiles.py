@@ -50,16 +50,43 @@ def default_database_path() -> Path:
     )
 
 
-@lru_cache(maxsize=1)
-def get_profile_editor_service() -> ProfileEditorService:
-    # Single application composition root: no browser input chooses chamber_id.
-    from chamber_web.main import get_dashboard_service
-    chamber_id = get_dashboard_service().view().chamber_id
-    return ProfileEditorService(ProfileStore(default_database_path()), chamber_id)
+@lru_cache(maxsize=4)
+def _profile_store(path: str) -> ProfileStore:
+    return ProfileStore(Path(path))
+
+
+@lru_cache(maxsize=64)
+def _editor_for(chamber_id: str, path: str) -> ProfileEditorService:
+    # Profiles are stored per chamber_id in one shared, server-owned database.
+    return ProfileEditorService(_profile_store(path), chamber_id)
+
+
+def get_profile_editor_service(chamber_id: str | None = None) -> ProfileEditorService:
+    """Profile editor for one chamber; default: the page's selected chamber.
+
+    The chamber id always comes from the server composition root, never from
+    browser input.
+    """
+    if chamber_id is None:
+        from chamber_web.main import get_dashboard_service
+        chamber_id = get_dashboard_service().view().chamber_id
+    return _editor_for(chamber_id, str(default_database_path()))
+
+
+def _clear_editor_cache() -> None:
+    _editor_for.cache_clear()
+    _profile_store.cache_clear()
+
+
+get_profile_editor_service.cache_clear = _clear_editor_cache
 
 
 _profile_runtime: ProfileRunRuntime | None = None
+# Default-chamber service slot (historical name; tests may inject one here).
 _execution_service: ProfileExecutionService | None = None
+# Other chambers' services (MC-06). Each is also attached to its runtime so
+# chamber removal and server shutdown STOP its run.
+_execution_services: dict[str, ProfileExecutionService] = {}
 
 
 def get_profile_runtime() -> ProfileRunRuntime:
@@ -70,44 +97,68 @@ def get_profile_runtime() -> ProfileRunRuntime:
     return _profile_runtime
 
 
-def get_profile_execution_service() -> ProfileExecutionService:
-    """One server-owned runner host; simulation mode comes from launch config only."""
+def get_profile_execution_service(chamber_id: str | None = None) -> ProfileExecutionService:
+    """One server-owned runner host per chamber; mode comes from launch config only."""
     global _execution_service
-    if _execution_service is None:
-        from chamber_web.main import (get_dashboard_service,
-                                      get_profile_manual_guard,
-                                      profile_execution_is_simulation,
-                                      profile_execution_lab,
-                                      profile_execution_supervision,
-                                      get_supervision_host)
-        editor = get_profile_editor_service()
-        runtime = get_profile_runtime()
-        security = get_security()
-        manual_guard = get_profile_manual_guard()
-        # Isolated GUI tests may swap the login SecurityStore without
-        # rebuilding the process-level manual composition. Do not bind a
-        # guard using mismatched credentials; production always shares one.
-        if manual_guard._security is not security:
-            manual_guard = None
-        _execution_service = ProfileExecutionService(
-            get_dashboard_service().manager, editor.store, security,
-            editor.chamber_id, simulation=profile_execution_is_simulation(),
-            sink_factory=runtime.sink_factory,
-            start_blocker=runtime.start_blocker,
-            supervised=profile_execution_supervision(),
-            manual_guard=manual_guard,
-            lab=profile_execution_lab(),
-            operational_supervisor=get_supervision_host,
-        )
-    return _execution_service
+    import importlib
+    main = importlib.import_module("chamber_web.main")
+    resolve = getattr(main, "resolve_chamber_id", None)
+    cid = resolve(chamber_id) if resolve is not None else None
+    default = main.default_chamber_id() if hasattr(main, "default_chamber_id") else None
+    is_default = cid is None or cid == default
+    if cid is not None and hasattr(main, "chamber_runtime"):
+        chamber = main.chamber_runtime(cid)  # refuses a removed/offline chamber
+        if is_default and _execution_service is not None and getattr(
+                _execution_service, "_attached_runtime", None) in (None, chamber):
+            return _execution_service
+        if chamber.execution_service is not None:
+            return chamber.execution_service
+    elif is_default and _execution_service is not None:
+        return _execution_service
+    # Explicit chamber for the real composition root; the historical
+    # zero-argument accessors for an isolated stub composition.
+    args = (cid,) if cid is not None else ()
+    editor = get_profile_editor_service(*args)
+    runtime = get_profile_runtime()
+    security = get_security()
+    manual_guard = main.get_profile_manual_guard(*args)
+    # Isolated GUI tests may swap the login SecurityStore without
+    # rebuilding the process-level manual composition. Do not bind a
+    # guard using mismatched credentials; production always shares one.
+    if manual_guard._security is not security:
+        manual_guard = None
+    service = ProfileExecutionService(
+        main.get_dashboard_service(*args).manager, editor.store, security,
+        editor.chamber_id, simulation=main.profile_execution_is_simulation(*args),
+        sink_factory=runtime.sink_factory,
+        start_blocker=runtime.start_blocker,
+        supervised=main.profile_execution_supervision(*args),
+        manual_guard=manual_guard,
+        lab=main.profile_execution_lab(*args),
+        operational_supervisor=(lambda: main.get_supervision_host(cid)) if cid is not None
+        else main.get_supervision_host,
+    )
+    if cid is not None and hasattr(main, "attach_profile_execution"):
+        main.attach_profile_execution(cid, service)
+    if is_default:
+        _execution_service = service
+    else:
+        _execution_services[cid] = service
+    return service
 
 
 async def shutdown_profile_execution() -> None:
-    """Server shutdown hook: STOP any active run before the backend disconnects."""
+    """Server shutdown hook: STOP active runs not owned by a chamber runtime.
+
+    Runtime-attached services are STOPped by their chamber's close().
+    """
     global _execution_service
-    service, _execution_service = _execution_service, None
-    if service is not None:
-        await service.shutdown()
+    services = [_execution_service, *_execution_services.values()]
+    _execution_service = None
+    _execution_services.clear()
+    for service in services:
+        if service is not None and getattr(service, "_attached_runtime", None) is None:
+            await service.shutdown()
 
 
 _RUN_ERRORS = (ChamberSafetyError, AuthenticationError, AuthorizationError,
@@ -193,7 +244,7 @@ def profiles_page() -> None:
     def show_warnings() -> None:
         try:
             from chamber_web.main import get_dashboard_service
-            caps = get_dashboard_service().view().capabilities
+            caps = get_dashboard_service(service.chamber_id).view().capabilities
         except (RuntimeError, AttributeError, ValueError, OSError):
             caps = None
         warnings = compatibility_warnings(draft.profile, caps)
@@ -455,7 +506,7 @@ def profiles_page() -> None:
         # NOT a certification of the real Vötsch chamber.
         try:
             from chamber_web.main import get_dashboard_service
-            return get_dashboard_service().view().capabilities
+            return get_dashboard_service(service.chamber_id).view().capabilities
         except (RuntimeError, AttributeError, ValueError, OSError):
             return None
 
@@ -569,7 +620,7 @@ def profiles_page() -> None:
 
     def render_run(view: RunView) -> None:
         from chamber_web.main import profile_execution_lab
-        mode = profile_execution_lab()
+        mode = profile_execution_lab(service.chamber_id)
         mode_name = ("supervised operational" if mode is not None and
                      mode.independent_watchdog else "isolated lab")
         stop_confirm_button.set_visibility(view.supervised)
@@ -662,10 +713,10 @@ def profiles_page() -> None:
         from chamber_web.main import profile_execution_is_simulation, profile_execution_lab
         success_message = (
             f"Started revision {revision} in simulation"
-            if profile_execution_is_simulation() else
+            if profile_execution_is_simulation(service.chamber_id) else
             f"Started revision {revision} on the physical chamber "
-            f"({'supervised operational' if profile_execution_lab().independent_watchdog else 'isolated lab'} mode)"
-            if profile_execution_lab() is not None else
+            f"({'supervised operational' if profile_execution_lab(service.chamber_id).independent_watchdog else 'isolated lab'} mode)"
+            if profile_execution_lab(service.chamber_id) is not None else
             f"Started revision {revision} under supervised H02 permit"
         )
         await run_action(
@@ -693,16 +744,16 @@ def profiles_page() -> None:
             ui.button("Close", on_click=import_dialog.close).props("flat")
     from chamber_web.main import get_dashboard_service
     from chamber_web.ui_pages import page_frame
-    with page_frame("/profiles", get_dashboard_service(), title="Profiles"):
+    with page_frame("/profiles", get_dashboard_service(service.chamber_id), title="Profiles"):
         ui.label("Persistent Profiles / Revisions").classes("panel-heading")
         from chamber_web.main import profile_execution_is_simulation, profile_execution_lab
         ui.label("SIMULATION · Saved revisions run only against the simulated chamber"
-                 if profile_execution_is_simulation() else
+                 if profile_execution_is_simulation(service.chamber_id) else
                  "PHYSICAL CHAMBER · supervised operational mode · "
                  "independent watchdog required for all profile runs"
-                 if profile_execution_lab() is not None and profile_execution_lab().independent_watchdog else
+                 if profile_execution_lab(service.chamber_id) is not None and profile_execution_lab(service.chamber_id).independent_watchdog else
                  "PHYSICAL CHAMBER · isolated lab mode · saved revisions drive the real chamber"
-                 if profile_execution_lab() is not None else
+                 if profile_execution_lab(service.chamber_id) is not None else
                  "PHYSICAL CHAMBER · profile runs disabled — enable isolated lab mode "
                  "in Settings or configure a supervised H02 permit in the environment"
                  ).classes("text-xs text-orange-9")
