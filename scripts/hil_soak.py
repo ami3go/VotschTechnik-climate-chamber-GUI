@@ -43,6 +43,7 @@ MEASURED_MARGIN_C = 3.0
 # both soak logins well before the absolute limit; control ownership is bound
 # to the user, not the session, so renewal keeps the operator lease.
 SESSION_RENEW_AFTER_S = 6 * 3600.0
+STOP_RETRY_INTERVAL_S = 5.0
 
 
 def settled_setpoint(chamber, *, timeout_s: float = 90.0) -> float:
@@ -118,6 +119,8 @@ class Soak:
             if chamber.is_running:
                 self.log("postcheck_running_direct_stop")
                 chamber.stop()
+                if chamber.is_running:
+                    raise RuntimeError("direct STOP not verified by fresh readback")
             if abs(chamber.temperature_set_point - original_setpoint) > 0.05:
                 chamber.temperature_set_point = original_setpoint
                 self.log("restored_setpoint", setpoint_c=original_setpoint)
@@ -125,6 +128,28 @@ class Soak:
                      measured_c=chamber.temperature_measured)
         finally:
             chamber.disconnect()
+
+    def postcheck_with_retry(self, original_setpoint: float, window_s: float) -> None:
+        """Retry the direct STOP/readback until verified or ``window_s`` elapses.
+
+        A single attempt left the chamber RUNNING after a 25 s link silence
+        (emulator rehearsal fault-silence): the device answered again ~10 s
+        after the only STOP attempt, and nothing retried. Signals do not cut
+        this short — a controlled, verified STOP is the purpose of shutdown.
+        Run the soak under a watchdog whose cleanup window exceeds ``window_s``.
+        """
+        give_up = time.monotonic() + window_s
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                self.postcheck(original_setpoint)
+                return
+            except Exception as exc:  # noqa: BLE001 - retried, then re-raised
+                self.log("postcheck_retry", attempt=attempt, error=repr(exc))
+                if time.monotonic() + STOP_RETRY_INTERVAL_S > give_up:
+                    raise
+                time.sleep(STOP_RETRY_INTERVAL_S)
 
     # -- service stack ------------------------------------------------------
     def connect(self):
@@ -262,7 +287,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stopped-pause", type=float, default=60.0)
     parser.add_argument("--restart", default="24:180", help="target:seconds after STOP/restart")
     parser.add_argument("--deadline", type=float, default=2400.0, help="hard limit, seconds")
+    parser.add_argument("--stop-retry-s", type=float, default=120.0,
+                        help="retry the final direct STOP/readback for this long; keep the "
+                             "outer watchdog cleanup window longer than this")
     args = parser.parse_args(argv)
+    if args.stop_retry_s < 0:
+        parser.error("--stop-retry-s must be >= 0")
 
     # Standalone invocation must not bypass the PIN gate by avoiding the Bash
     # runner. Validate before config discovery, independent driver readback,
@@ -291,7 +321,13 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
 
-    original = soak.precheck()
+    try:
+        original = soak.precheck()
+    except Exception as exc:  # noqa: BLE001 - refuse without touching the chamber
+        reason = f"precheck refused: {type(exc).__name__}: {exc}"
+        soak.log("precheck_refused", reason=reason)
+        soak.summary("REFUSED", reason)
+        return 1
     status, reason = "PASSED", None
     connected = False
     try:
@@ -331,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as exc:  # noqa: BLE001
                 soak.log("disconnect_failed", error=repr(exc))
         try:
-            soak.postcheck(original)
+            soak.postcheck_with_retry(original, args.stop_retry_s)
         except Exception as exc:  # noqa: BLE001 - still record a verdict
             # Final STOPPED/setpoint is unverified: never report PASSED, and
             # still write summary.json so the run leaves evidence.

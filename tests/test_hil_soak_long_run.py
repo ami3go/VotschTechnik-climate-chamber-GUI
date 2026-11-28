@@ -117,7 +117,7 @@ class SoakSummaryTests(unittest.TestCase):
                  patch.object(hil_soak.Soak, "connect", side_effect=RuntimeError("link down")), \
                  patch.object(hil_soak.Soak, "postcheck",
                               side_effect=ConnectionError("no route to chamber")):
-                result = hil_soak.main(["--evidence", str(evidence)])
+                result = hil_soak.main(["--evidence", str(evidence), "--stop-retry-s", "0"])
             self.assertEqual(result, 1)
             summary = json.loads((evidence / "summary.json").read_text(encoding="utf-8"))
             self.assertEqual(summary["status"], "ABORTED")
@@ -125,6 +125,88 @@ class SoakSummaryTests(unittest.TestCase):
             self.assertIn("final STOPPED unverified", summary["reason"])
             timeline = (evidence / "timeline.jsonl").read_text(encoding="utf-8")
             self.assertIn("postcheck_failed", timeline)
+
+
+class FakeChamber:
+    """Direct-driver stand-in: ``stop()`` takes effect only if ``stop_works``."""
+
+    def __init__(self, *, running: bool, stop_works: bool = True) -> None:
+        self.is_running = running
+        self.stop_works = stop_works
+        self.temperature_set_point = 23.0
+        self.temperature_measured = 24.0
+        self.stop_calls = 0
+
+    def stop(self, verify_timeout: float = 3.0) -> None:
+        self.stop_calls += 1
+        if self.stop_works:
+            self.is_running = False
+
+    def disconnect(self) -> None:
+        pass
+
+
+class SoakFinalStopTests(unittest.TestCase):
+    """fault-silence rehearsal: one STOP attempt during a 25 s silence left it RUNNING."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.soak = hil_soak.Soak(SimpleNamespace(), Path(tmp.name), deadline_s=1e9)
+        self.clock = FakeClock()
+        for target, value in ((hil_soak.time, "monotonic"), (hil_soak.time, "sleep")):
+            fake = self.clock if value == "monotonic" else self._sleep
+            patcher = patch.object(target, value, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _sleep(self, seconds: float) -> None:
+        self.clock.now += seconds
+
+    def test_unverified_direct_stop_raises(self):
+        chamber = FakeChamber(running=True, stop_works=False)
+        with patch.object(hil_soak.Soak, "direct", return_value=chamber), \
+             self.assertRaisesRegex(RuntimeError, "not verified"):
+            self.soak.postcheck(23.0)
+
+    def test_retries_until_device_answers_and_stop_verified(self):
+        silent = ConnectionError("timed out")
+        chamber = FakeChamber(running=True)
+        with patch.object(hil_soak.Soak, "direct",
+                          side_effect=[silent, silent, silent, chamber]):
+            self.soak.postcheck_with_retry(23.0, window_s=120)
+        self.assertFalse(chamber.is_running)
+        self.assertEqual(chamber.stop_calls, 1)
+        retries = [e for e in self.soak.events if e["event"] == "postcheck_retry"]
+        self.assertEqual(len(retries), 3)
+
+    def test_gives_up_after_window_and_reraises(self):
+        with patch.object(hil_soak.Soak, "direct", side_effect=ConnectionError("down")), \
+             self.assertRaises(ConnectionError):
+            self.soak.postcheck_with_retry(23.0, window_s=30)
+        retries = [e for e in self.soak.events if e["event"] == "postcheck_retry"]
+        self.assertEqual(len(retries), 7)  # t = 0, 5, ..., 30 s
+        self.assertLessEqual(self.clock.now - 1_000_000.0, 30)
+
+
+class SoakPrecheckRefusalTests(unittest.TestCase):
+    def test_running_chamber_refused_with_summary_and_no_connect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp) / "evidence"
+            hil = SimpleNamespace(temperature_min_c=20.0, temperature_max_c=30.0)
+            with patch.object(hil_soak, "require_hil_pin"), \
+                 patch.object(hil_soak, "hil_authorization_from_env", return_value=hil), \
+                 patch.object(hil_soak.Soak, "precheck",
+                              side_effect=hil_soak.Abort("chamber already RUNNING")), \
+                 patch.object(hil_soak.Soak, "connect") as connect, \
+                 patch.object(hil_soak.Soak, "postcheck") as postcheck:
+                result = hil_soak.main(["--evidence", str(evidence)])
+            self.assertEqual(result, 1)
+            connect.assert_not_called()
+            postcheck.assert_not_called()  # refusal never commands the chamber
+            summary = json.loads((evidence / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["status"], "REFUSED")
+            self.assertIn("already RUNNING", summary["reason"])
 
 
 if __name__ == "__main__":
