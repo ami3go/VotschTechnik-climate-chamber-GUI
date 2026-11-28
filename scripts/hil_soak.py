@@ -144,16 +144,18 @@ class Soak:
     def keep_sessions_alive(self) -> None:
         """Keep both soak sessions valid for runs longer than 30 min / 8 h.
 
-        Sampling touches only the admin session; without this the idle
-        operator session expires during any hold over 30 min and the next
-        operator command (setpoint, STOP) is refused mid-soak.
+        Sampling reads ManualControlService.view(), which authenticates with
+        touch=False and never extends a session. Without this both sessions
+        idle-expire after 30 min: the admin view then fails mid-hold and the
+        admin STOP in main()'s finally block is refused too.
         """
         if time.monotonic() - self.logged_in_at >= SESSION_RENEW_AFTER_S:
             self.admin = self.security.login(*ADMIN)
             self.operator = self.security.login(*OPERATOR)
             self.logged_in_at = time.monotonic()
             self.log("sessions_renewed")
-        self.security.authenticate(self.operator.session)
+        for tokens in (self.admin, self.operator):
+            self.security.authenticate(tokens.session)
 
     def send(self, tokens, action: str, **kw):
         outcome = self.manual.command(tokens.session, tokens.csrf, self.manual.chamber_id,

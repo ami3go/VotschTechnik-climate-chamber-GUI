@@ -45,17 +45,23 @@ class SoakSessionTests(unittest.TestCase):
         self.soak.logged_in_at = self.clock.now
 
     def _sample_for(self, seconds: float) -> None:
-        """Mimic hold(): sample every SAMPLE_S, which also touches admin via view()."""
+        """Mimic hold(): sample every SAMPLE_S, then read the view as sample() does.
+
+        ManualControlService.view() authenticates with touch=False, so sampling
+        itself never extends any session (an earlier version of this helper
+        wrongly touched admin here and hid the admin expiry seen at 1815 s on the
+        emulator rehearsal).
+        """
         for _ in range(int(seconds / hil_soak.SAMPLE_S)):
             self.clock.now += hil_soak.SAMPLE_S
             self.soak.keep_sessions_alive()
-            self.security.authenticate(self.soak.admin.session)
+            self.security.authenticate(self.soak.admin.session, touch=False)
 
-    def test_operator_session_survives_hold_longer_than_idle_timeout(self):
+    def test_both_sessions_survive_hold_longer_than_idle_timeout(self):
         self._sample_for(2 * 3600)
-        actor = self.security.authenticate(self.soak.operator.session,
-                                           csrf=self.soak.operator.csrf, mutation=True)
-        self.assertEqual(actor.role, Role.OPERATOR)
+        for tokens, role in ((self.soak.operator, Role.OPERATOR), (self.soak.admin, Role.ADMIN)):
+            actor = self.security.authenticate(tokens.session, csrf=tokens.csrf, mutation=True)
+            self.assertEqual(actor.role, role)
 
     def test_untouched_operator_session_would_expire_without_keepalive(self):
         operator = self.soak.operator
