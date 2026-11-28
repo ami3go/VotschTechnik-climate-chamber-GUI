@@ -154,6 +154,10 @@ class ChamberSettingsTests(unittest.TestCase):
                 self.save(bad)
         self.assertFalse(self.path.exists())
 
+    def test_unattended_physical_error_names_operational_mode(self):
+        with self.assertRaisesRegex(ChamberSafetyError, "operational"):
+            self.save(replace(PHYSICAL, person_present_acknowledged=False))
+
     def test_requires_admin_password_and_role(self):
         with self.assertRaises(AuthorizationError):
             self.save(password="wrong-password-123")

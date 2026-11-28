@@ -149,6 +149,14 @@ class ClosureLockTests(unittest.TestCase):
                 "pyinstaller-6.16.0-py3-none-win_amd64.whl",
                 platform_tags=("manylinux", "linux"), python_tag="cp312")
 
+    def test_py3_none_platform_wheel_outside_allowlist_is_refused(self):
+        # A mis-tagged runtime wheel must not inherit PyInstaller's exception.
+        for filename in ("foo-1.0-py3-none-win_amd64.whl",
+                         "foo-1.0-py2.py3-none-win_amd64.whl"):
+            with self.assertRaisesRegex(closure.ClosureError, "reviewed exception"):
+                closure.check_wheel_platform(
+                    filename, platform_tags=("win_amd64",), python_tag="cp312")
+
 
 class ClosureWheelhouseTests(unittest.TestCase):
     def setUp(self):

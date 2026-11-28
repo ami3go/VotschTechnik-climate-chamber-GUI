@@ -72,7 +72,9 @@ def lock_pins(path: Path) -> dict[tuple[str, str], str]:
         if pending is None or not line.startswith("--hash=sha256:"):
             raise BootstrapError("malformed build lock hash")
         digest = line.removeprefix("--hash=sha256:")
-        if not SHA256.fullmatch(digest) or pending in pins:
+        # One version per distribution: a repeated name (even at a different
+        # version) is a duplicate, never a second reviewed artifact.
+        if not SHA256.fullmatch(digest) or any(name == pending[0] for name, _ in pins):
             raise BootstrapError("invalid or duplicate build lock entry")
         pins[pending] = digest
         pending = None
@@ -110,7 +112,7 @@ def reviewed_artifacts(requirements: Path, lock: Path, manifest: Path) -> list[d
         key = (normalise(item["name"]), item["version"])
         filename = item["filename"]
         source = urlsplit(item["url"])
-        if (key in seen or filename in filenames or locked.get(key) != item["sha256"]
+        if (any(name == key[0] for name, _ in seen) or filename in filenames or locked.get(key) != item["sha256"]
                 or not SHA256.fullmatch(item["sha256"])
                 or not WHEEL.fullmatch(filename)
                 or source.scheme != "https" or source.netloc != "files.pythonhosted.org"
@@ -123,7 +125,7 @@ def reviewed_artifacts(requirements: Path, lock: Path, manifest: Path) -> list[d
         artifacts.append(item)
     if seen != set(locked):
         raise BootstrapError("build manifest and lock disagree")
-    if {name: version for name, version in seen} != inputs:
+    if seen != set(inputs.items()):
         raise BootstrapError("build closure is not the exact pinned input set")
     return artifacts
 
