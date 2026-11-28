@@ -1,9 +1,9 @@
-# Settings — chamber LAN auto-detection
+# Chambers page — chamber LAN auto-detection
 
 ## Scope
 
-The administrator-only **Settings → Chamber configuration → Auto-detect chambers**
-button discovers Vötsch/Weiss S!MPAC/LabEvent TCP devices on the *server's*
+The administrator-only **Chambers → Add a chamber → Auto-detect chambers**
+button (shown when the *Vötsch* driver is chosen; moved from Settings in MC-09) discovers Vötsch/Weiss S!MPAC/LabEvent TCP devices on the *server's*
 network interfaces, not the browser's. The server can be disconnected from the
 Internet. The GUI calls the installed external
 `VotschTechnikClimateChamber.discovery.discover_chambers` only through
@@ -12,31 +12,31 @@ generic NiceGUI page; the GUI contains no independent protocol socket code.
 
 ## Workflow
 
-1. Sign in as an administrator; select **Auto-detect chambers**.
+1. Sign in as an administrator, open **Chambers**, choose the *Vötsch* driver in
+   **Add a chamber**, then use **Auto-detect chambers**.
 2. Type a specific private IPv4 chamber address (e.g. `192.168.10.20`) into
    the discovery scope field, or restrict to a private /24-or-narrower CIDR
    (e.g. `192.168.10.0/24`). A single IP uses a longer bounded timeout and
    returns a specific explanation when identification fails. When the discovery
    scope is empty, **Auto-detect** checks the chamber IP already entered in the
-   configuration form before trying automatic local subnets.
+   Add form before trying automatic local subnets.
 3. **Verify this IP** checks just the configured chamber address, ignoring the
    discovery scope field. **Scan local networks** explicitly scans the server's
    detected private /24 interface networks (up to 512 hosts), even when a
    chamber address is already populated.
 4. Review IP, driver-reported model and serial. A silent device or model that
    does not support the expected protocol is not listed.
-5. Press **Select** to put the IP address, expected serial and chamber type
-   into the existing *unsaved* configuration form. The existing chamber ID,
-   temperature safety envelope and operator-presence acknowledgement are
-   deliberately unchanged.
+5. Press **Select** to put the IP address and expected serial into the *unsaved*
+   Add form. The chamber ID, temperature safety envelope and operator-presence
+   acknowledgement are deliberately not filled from network data.
 6. Review the chamber identity and site-approved temperature range, provide
-   physical supervision acknowledgement, enter the administrator password and
-   save. Restart the server to apply the configuration. The single-active-
-   physical-chamber limit remains unchanged.
+   the supervision or mode acknowledgement, enter the administrator password
+   and **Add chamber**. It applies immediately, without a restart; an
+   unreachable chamber is saved and shown offline.
 
 A scan never authorizes chamber connection, profile execution or unsafe
 control. Administrator permission is rechecked at discovery and selection.
-Saved `CHAMBER_HIL_*` settings do not override explicit environment variables.
+A chamber configured by `CHAMBER_HIL_*` environment variables is pinned and cannot be changed from the browser.
 
 ## Boundaries and risk
 

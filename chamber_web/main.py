@@ -26,6 +26,7 @@ from .hil.supervised_profile import SupervisedProfileRuntime
 from .pages.chambers import register_chambers_page, render_chamber_selector
 from .composition.chamber_registry import ChamberRegistry
 from .composition.chamber_runtime import ChamberRuntime
+from .composition.group_runs import GroupRunService
 from .security.nicegui import (active_tokens, cookie_secret, current_actor, deployment_policy,
                                get_security, logout, require_authenticated_page)
 from .security.auth import AuthenticationError, AuthorizationError, Role, SecurityProfile
@@ -141,10 +142,25 @@ async def _shutdown_profile_runs() -> None:
     await shutdown_profile_execution()
 
 
+def _execution_for(chamber_id: str):
+    from .pages.profiles import get_profile_execution_service
+    return get_profile_execution_service(chamber_id)
+
+
+# MC-08: one profile on several chambers, now or scheduled.
+_GROUPS = GroupRunService(registry=_REGISTRY, security_provider=get_security,
+                          execution_provider=_execution_for)
+
+
+def group_runs() -> GroupRunService:
+    return _GROUPS
+
+
 app.on_startup(_startup_profile_recording)
 app.on_startup(_REGISTRY.start_all)
 # Each chamber STOPs its running profile before its watchdog and backend close;
 # chambers close in reverse order.
+app.on_shutdown(_GROUPS.shutdown)  # pending schedules never fire after shutdown
 app.on_shutdown(_shutdown_profile_runs)
 app.on_shutdown(_REGISTRY.close_all)
 
@@ -213,8 +229,15 @@ register_pages(
     run_exporter=RunExportService(_run_journal_store, get_security),
     discovery_provider=lambda network: discover_votsch_chambers(network),
 )
+def _editor_for(chamber_id: str):
+    from .pages.profiles import get_profile_editor_service
+    return get_profile_editor_service(chamber_id)
+
+
 register_chambers_page(registry_provider=chamber_registry, selected_id=selected_chamber_id,
-                       select=select_chamber, dashboard_provider=get_dashboard_service)
+                       select=select_chamber, dashboard_provider=get_dashboard_service,
+                       groups_provider=group_runs, editor_provider=_editor_for,
+                       discovery_provider=lambda network: discover_votsch_chambers(network))
 install_header_extension(
     lambda: render_chamber_selector(chamber_registry, selected_chamber_id, select_chamber))
 

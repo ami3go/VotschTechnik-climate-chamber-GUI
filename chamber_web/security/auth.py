@@ -300,6 +300,21 @@ class SecurityStore(AccountOperations):
         finally:
             db.close()
 
+    def session_lifetime_s(self) -> float | None:
+        """Absolute session lifetime under the active profile; None = unlimited."""
+        profile = self.get_security_profile()
+        if profile is SecurityProfile.ISOLATED_LAN:
+            return None
+        return 43200.0 if profile is SecurityProfile.LARGE_NETWORK else float(
+            self.absolute_timeout_s)
+
+    def session_idle_timeout_s(self) -> float | None:
+        profile = self.get_security_profile()
+        if profile is SecurityProfile.ISOLATED_LAN:
+            return None
+        return 3600.0 if profile is SecurityProfile.LARGE_NETWORK else float(
+            self.idle_timeout_s)
+
     def _session_expired(self, db: sqlite3.Connection, created: float,
                          last_seen: float, now: float) -> bool:
         # A backwards clock jump remains invalid in every mode. The isolated

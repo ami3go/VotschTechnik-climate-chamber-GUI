@@ -69,7 +69,10 @@ def render_chamber_selector(registry_provider: Callable, selected_id: Callable[[
 
 
 def register_chambers_page(*, registry_provider: Callable, selected_id: Callable[[], str],
-                           select: Callable[[str], None], dashboard_provider: Callable) -> None:
+                           select: Callable[[str], None], dashboard_provider: Callable,
+                           groups_provider: Callable | None = None,
+                           editor_provider: Callable | None = None,
+                           discovery_provider: Callable | None = None) -> None:
 
     @ui.page("/chambers")
     def chambers_page() -> None:
@@ -96,8 +99,6 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
                 ui.notify(f"{action} refused: {exc}", color="negative", multi_line=True)
                 return False
             return True
-
-        tiles = ui.column()
 
         def open_chamber(chamber_id: str) -> None:
             try:
@@ -191,15 +192,19 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
             if registry.catalogue_error:
                 ui.label(f"Chamber catalogue problem: {registry.catalogue_error}").classes(
                     "text-negative")
-            with tiles:
-                render_tiles()
+            render_tiles()
             ui.timer(2.0, render_tiles.refresh)
             if is_admin:
-                _render_add_form(registry, admin_tokens, guarded, render_tiles)
+                _render_add_form(registry, admin_tokens, guarded, render_tiles,
+                                 discovery_provider)
+            if groups_provider is not None and editor_provider is not None:
+                _render_group_runs(registry, groups_provider(), editor_provider,
+                                   selected_id, actor, guarded)
             _render_adapters(registry)
 
 
-def _render_add_form(registry, admin_tokens, guarded, render_tiles) -> None:
+def _render_add_form(registry, admin_tokens, guarded, render_tiles,
+                     discover_chambers: Callable | None = None) -> None:
     adapters = {spec.key: spec for spec in registry.adapters.available()}
     with ui.column().classes("panel gap-2 w-full"):
         ui.label("Add a chamber").classes("panel-heading")
@@ -211,7 +216,12 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles) -> None:
         name = ui.input("Display name").classes("w-full")
         chamber_id = ui.input("Chamber ID (letters, digits, _ or -)").classes("w-full")
         with ui.column().classes("w-full gap-2") as physical:
-            address = ui.input("IP address (private IPv4)").classes("w-full")
+            verify = _render_discovery(discover_chambers, lambda d: fill_discovered(d),
+                                       lambda: address)
+            with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                address = ui.input("IP address (private IPv4)").classes("flex-grow min-w-64")
+                verify_button = ui.button("Verify this IP", icon="wifi_find").props(
+                    "outline no-caps")
             serial = ui.input("Expected serial number").classes("w-full")
             with ui.row().classes("w-full gap-3"):
                 temp_min = ui.number("Minimum temperature (°C)", value=15.0,
@@ -231,6 +241,19 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles) -> None:
                          "text-xs text-orange-9")
         password = ui.input("Current administrator password", password=True).props(
             "autocomplete=current-password").classes("w-full")
+
+        def fill_discovered(device) -> None:
+            adapter.value = "votsch"
+            update_visibility()
+            address.value = device.address
+            serial.value = device.serial_number
+            # Chamber ID, envelope and acknowledgement are deliberately NOT
+            # manufactured from network-discovered data.
+            ui.notify("Address and serial filled. Review safety limits and "
+                      "acknowledgement, then add with the administrator password.",
+                      color="info", multi_line=True)
+
+        verify_button.on_click(verify)
 
         def update_visibility() -> None:
             spec = adapters.get(adapter.value)
@@ -272,6 +295,14 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles) -> None:
                 password.value = ""
                 chamber_id.value = ""
                 name.value = ""
+                if spec and spec.physical:
+                    # Credential hygiene is advice; it never blocks adding a chamber.
+                    from chamber_web.security.nicegui import (
+                        factory_credential_warning, get_security)
+                    warning = factory_credential_warning(
+                        *get_security().factory_credentials_active())
+                    if warning:
+                        ui.notify(warning, color="warning", multi_line=True)
             render_tiles.refresh()
 
         ui.button("Add chamber", icon="add", on_click=add).props("unelevated no-caps")
@@ -291,3 +322,234 @@ def _render_adapters(registry) -> None:
                  "names in CHAMBER_ADAPTER_PLUGINS. A driver that fails to load or "
                  "misbehaves affects only the chambers that use it.").classes(
                      "text-xs text-grey-7")
+
+
+def _render_discovery(discover_chambers, on_select, address_getter):
+    """Read-only Vötsch/Weiss network auto-detect (moved from the Settings page).
+
+    Returns the "verify this IP" coroutine for the address field's button.
+    """
+    import asyncio
+    import logging
+    from chamber_web.security.nicegui import get_security
+    log = logging.getLogger(__name__)
+    state = {"scanning": False}
+
+    with ui.column().classes("w-full gap-2"):
+        ui.label("Auto-detect Vötsch / Weiss chambers").classes("text-subtitle2")
+        ui.label("Scans from this server, not the browser: the server's private local /24 "
+                 "subnets, or one private chamber IP or a /24-or-narrower subnet. Read-only "
+                 "GET CHAMBER INFO only; no control commands.").classes("text-xs text-grey-7")
+        with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+            subnet = ui.input(
+                "Chamber IP or private subnet (e.g. 192.168.1.10 or 192.168.1.0/24)"
+            ).props("outlined dense").classes("min-w-64 flex-grow")
+            scan_button = ui.button("Auto-detect chambers", icon="travel_explore").props(
+                "outline no-caps")
+            local_button = ui.button("Scan local networks", icon="lan").props(
+                "outline no-caps")
+        status = ui.label("Discovery is manual and read-only.").classes("text-xs text-grey-7")
+        results = ui.column().classes("w-full gap-2")
+
+    async def scan(*, local_only=False, ip_only=False) -> None:
+        if state["scanning"]:
+            return
+        try:
+            actor = require_browser_permission(Permission.SETTINGS)
+        except _DENIED:
+            ui.notify("Administrator session expired or access denied", color="negative")
+            return
+        if local_only:
+            scope = None
+        elif ip_only:
+            scope = (address_getter().value or "").strip() or None
+        else:
+            scope = ((subnet.value or "").strip() or (address_getter().value or "").strip()
+                     or None)
+        if ip_only and not scope:
+            status.set_text("Enter a private IPv4 address before verification.")
+            ui.notify("Enter the chamber IP address first", color="negative")
+            return
+        state["scanning"] = True
+        scan_button.disable()
+        results.clear()
+        status.set_text(f"Checking {scope} on TCP 2049 using read-only identity queries…"
+                        if scope else "Scanning server-side private IPv4 networks using "
+                        "read-only GET CHAMBER INFO queries (12s watchdog)…")
+        try:
+            if discover_chambers is None:
+                raise RuntimeError("Discovery service unavailable in this server")
+            devices = await asyncio.wait_for(asyncio.to_thread(discover_chambers, scope),
+                                             timeout=15.0)
+            require_browser_permission(Permission.SETTINGS)
+            get_security().audit(actor, "chamber.discovery", "SUCCESS",
+                                 detail=f"Found {len(devices)} chambers")
+        except _DENIED:
+            results.clear()
+            status.set_text("Administrator authorization expired; results discarded.")
+            return
+        except (ValueError, RuntimeError, asyncio.TimeoutError) as exc:
+            reason = ("Discovery watchdog expired. Check the server-side network or try one IP."
+                      if isinstance(exc, asyncio.TimeoutError)
+                      else str(exc) or "Discovery rejected the request.")
+            status.set_text(f"Discovery failed: {reason}")
+            ui.notify(reason, color="negative", multi_line=True)
+            return
+        except Exception:
+            log.exception("Unexpected read-only chamber discovery failure")
+            status.set_text("Discovery failed due to an internal error. Review the server "
+                            "logs and confirm the pinned external driver was installed.")
+            ui.notify("Discovery internal error; check server logs", color="negative")
+            return
+        finally:
+            state["scanning"] = False
+            scan_button.enable()
+        status.set_text(
+            f"Found {len(devices)} compatible chamber(s). Discovery does not certify "
+            "hardware safety or connect a controller." if devices else
+            "No compatible Vötsch/Weiss chambers responded on TCP 2049. Check the server "
+            "subnet, network connection and chamber IP settings.")
+        with results:
+            for device in devices:
+                with ui.row().classes("items-center w-full gap-3 flex-wrap"):
+                    ui.label(f"{device.address} · {device.model} · S/N "
+                             f"{device.serial_number}").classes("flex-grow")
+                    ui.button("Select", icon="add",
+                              on_click=lambda d=device: select(d)).props("outline no-caps")
+
+    def select(device) -> None:
+        try:
+            require_browser_permission(Permission.SETTINGS)
+        except _DENIED:
+            ui.notify("Administrator session expired or access denied", color="negative")
+            return
+        on_select(device)
+
+    async def scan_selected():
+        await scan()
+
+    async def scan_local():
+        await scan(local_only=True)
+
+    async def verify_ip():
+        await scan(ip_only=True)
+
+    scan_button.on_click(scan_selected)
+    local_button.on_click(scan_local)
+    return verify_ip
+
+
+def _render_group_runs(registry, groups, editor_provider, selected_id, actor, guarded) -> None:
+    """MC-08: one profile revision on several chambers, now or at a set time."""
+    import time
+    from chamber_web.security.nicegui import active_tokens
+
+    may_run = actor is not None and actor.role in (Role.ADMIN, Role.OPERATOR)
+    with ui.column().classes("panel gap-2 w-full"):
+        ui.label("Run a profile on several chambers").classes("panel-heading")
+        ui.label("Every chamber is checked first and must be ready; if any chamber fails "
+                 "to start, the others started by this group are stopped. After the start "
+                 "each chamber runs and stops independently — a fault on one never stops "
+                 "another. Schedules use your own sign-in, cannot exceed its lifetime and "
+                 "are cancelled if the server restarts.").classes("text-xs text-grey-7")
+        if may_run:
+            online = {s.chamber_id: f"{s.label} ({s.chamber_id})"
+                      for s in registry.slots() if s.online}
+            source = ui.select(online, value=selected_id() if selected_id() in online
+                               else next(iter(online), None),
+                               label="Profile from chamber").classes("w-full")
+            profile = ui.select({}, label="Saved profile (current revision)").classes("w-full")
+            targets = ui.select(online, multiple=True, value=[],
+                                label="Run on chambers").props("use-chips").classes("w-full")
+            delay = ui.number("Start in minutes (blank = now)", min=0, max=1440).classes("w-64")
+            secret = ui.input("Your password (required to schedule)", password=True).props(
+                "autocomplete=current-password").classes("w-full")
+
+            def load_profiles() -> None:
+                options = {}
+                try:
+                    for header in editor_provider(source.value).profiles(limit=100):
+                        options[f"{header.profile_id}|{header.current_revision}"] = (
+                            f"{header.name} · r{header.current_revision}")
+                except Exception as exc:
+                    ui.notify(f"Profiles unavailable: {exc}", color="negative")
+                profile.options = options
+                profile.value = next(iter(options), None)
+                profile.update()
+                if source.value and source.value not in (targets.value or []):
+                    targets.value = [*(targets.value or []), source.value]
+
+            source.on_value_change(lambda _: load_profiles())
+            load_profiles()
+
+            async def submit() -> None:
+                if not require_authenticated_page(touch=False):
+                    return
+                if not profile.value:
+                    ui.notify("Choose a saved profile", color="warning")
+                    return
+                profile_id, revision = profile.value.split("|")
+                session, csrf = active_tokens()
+                minutes = delay.value
+
+                async def op():
+                    if minutes:
+                        await groups.schedule_group(
+                            session, csrf, secret.value or "", source.value, profile_id,
+                            int(revision), list(targets.value or []),
+                            time.time() + float(minutes) * 60)
+                        ui.notify("Group scheduled", color="positive")
+                    else:
+                        await groups.start_group(session, csrf, source.value, profile_id,
+                                                 int(revision), list(targets.value or []))
+                        ui.notify("Group started on all chambers", color="positive")
+                if await guarded("Group run", op):
+                    secret.value = ""
+                render_groups.refresh()
+
+            ui.button("Start / schedule group", icon="play_arrow", on_click=submit).props(
+                "unelevated no-caps")
+
+        async def stop(group_id: str) -> None:
+            session, csrf = active_tokens()
+
+            async def op():
+                errors = await groups.stop_group(session, csrf, group_id)
+                ui.notify("STOP sent to each chamber" if not errors else
+                          "Some chambers did not accept STOP: " + "; ".join(errors),
+                          color="warning" if errors else "positive", multi_line=True)
+            await guarded("Stop group", op)
+            render_groups.refresh()
+
+        async def cancel(group_id: str) -> None:
+            session, csrf = active_tokens()
+
+            async def op():
+                groups.cancel_schedule(session, csrf, group_id)
+                ui.notify("Schedule cancelled", color="positive")
+            await guarded("Cancel schedule", op)
+            render_groups.refresh()
+
+        @ui.refreshable
+        def render_groups() -> None:
+            for group in groups.groups()[:20]:
+                states = groups.member_states(group)
+                with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                    when = f" · at {group.scheduled_for_utc} UTC" if group.scheduled_for_utc else ""
+                    ui.label(f"{group.status} · {group.profile_name} r{group.source_revision}"
+                             f" · by {group.created_by}{when}").classes("font-bold")
+                    ui.label(", ".join(f"{cid}: {state}" for cid, state in states.items())
+                             ).classes("text-sm")
+                    if group.error:
+                        ui.label(group.error).classes("text-sm text-negative")
+                    if may_run and group.status == "RUNNING":
+                        ui.button("Stop group", icon="stop",
+                                  on_click=lambda g=group.group_id: stop(g)).props(
+                                      "unelevated no-caps dense color=negative").mark(
+                                          f"stop-group-{group.group_id}")
+                    if may_run and group.status == "SCHEDULED":
+                        ui.button("Cancel schedule", icon="cancel",
+                                  on_click=lambda g=group.group_id: cancel(g)).props(
+                                      "outline no-caps dense")
+        render_groups()
+        ui.timer(2.0, render_groups.refresh)

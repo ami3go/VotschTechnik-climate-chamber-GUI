@@ -142,6 +142,11 @@ class ProfileExecutionService:
         return self._chamber_id
 
     @property
+    def store(self) -> ProfileStore:
+        """This chamber's profile library (read/copy only; revisions are immutable)."""
+        return self._store
+
+    @property
     def runner(self) -> ProfileRunner | None:
         with self._lock:
             return self._runner
