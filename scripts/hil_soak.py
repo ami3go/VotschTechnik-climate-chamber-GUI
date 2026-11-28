@@ -39,6 +39,10 @@ OPERATOR = ("soak_operator", "StrongOperatorPassword#2")
 SAMPLE_S = 5.0
 BAD_QUALITY_LIMIT_S = 15.0
 MEASURED_MARGIN_C = 3.0
+# GENERAL-profile sessions expire after 30 min idle / 8 h absolute. Renew
+# both soak logins well before the absolute limit; control ownership is bound
+# to the user, not the session, so renewal keeps the operator lease.
+SESSION_RENEW_AFTER_S = 6 * 3600.0
 
 
 def settled_setpoint(chamber, *, timeout_s: float = 90.0) -> float:
@@ -132,8 +136,24 @@ class Soak:
         self.admin = security.login(*ADMIN)
         security.create_user(self.admin.session, self.admin.csrf, *OPERATOR, Role.OPERATOR)
         self.operator = security.login(*OPERATOR)
+        self.security = security
+        self.logged_in_at = time.monotonic()
         self.dashboard, self.manual = create_demo_control_services(
             security, self.hil, lease_directory=Path.home() / ".chamber_web" / "ownership")
+
+    def keep_sessions_alive(self) -> None:
+        """Keep both soak sessions valid for runs longer than 30 min / 8 h.
+
+        Sampling touches only the admin session; without this the idle
+        operator session expires during any hold over 30 min and the next
+        operator command (setpoint, STOP) is refused mid-soak.
+        """
+        if time.monotonic() - self.logged_in_at >= SESSION_RENEW_AFTER_S:
+            self.admin = self.security.login(*ADMIN)
+            self.operator = self.security.login(*OPERATOR)
+            self.logged_in_at = time.monotonic()
+            self.log("sessions_renewed")
+        self.security.authenticate(self.operator.session)
 
     def send(self, tokens, action: str, **kw):
         outcome = self.manual.command(tokens.session, tokens.csrf, self.manual.chamber_id,
@@ -148,6 +168,7 @@ class Soak:
             raise Abort(f"{action} not confirmed: {outcome.state.value} {outcome.message}")
 
     def sample(self, phase: str, expect: OperationState) -> None:
+        self.keep_sessions_alive()
         started = time.monotonic()
         asyncio.run(self.dashboard.poll_once())
         view = self.manual.view(self.admin.session, self.manual.chamber_id)
@@ -297,7 +318,14 @@ def main(argv: list[str] | None = None) -> int:
                 asyncio.run(soak.dashboard.close())
             except Exception as exc:  # noqa: BLE001
                 soak.log("disconnect_failed", error=repr(exc))
-        soak.postcheck(original)
+        try:
+            soak.postcheck(original)
+        except Exception as exc:  # noqa: BLE001 - still record a verdict
+            # Final STOPPED/setpoint is unverified: never report PASSED, and
+            # still write summary.json so the run leaves evidence.
+            failure = f"postcheck failed, final STOPPED unverified: {type(exc).__name__}: {exc}"
+            soak.log("postcheck_failed", error=repr(exc))
+            status, reason = "ABORTED", f"{reason}; {failure}" if reason else failure
         result = soak.summary(status, reason)
         soak.log("summary", **{k: v for k, v in result.items() if k != "commands"})
     return 0 if status == "PASSED" else 1

@@ -1,0 +1,99 @@
+"""Long-run behaviour of scripts/hil_soak.py without any chamber connection.
+
+The physical soak had only ever run for ~27 min. GENERAL-profile sessions
+expire after 30 min idle / 8 h absolute, which made every longer soak abort.
+"""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from chamber_web.security.auth import AuthenticationError, Role, SecurityStore
+from scripts import hil_soak
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1_000_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class SoakSessionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.clock = FakeClock()
+        # Wall clock (sessions) and monotonic clock (soak) advance together.
+        monotonic = patch.object(hil_soak.time, "monotonic", self.clock)
+        monotonic.start()
+        self.addCleanup(monotonic.stop)
+        self.security = SecurityStore(self.root / "security", clock=self.clock)
+        self.security.bootstrap_admin(*hil_soak.ADMIN)
+        admin = self.security.login(*hil_soak.ADMIN)
+        self.security.create_user(admin.session, admin.csrf, *hil_soak.OPERATOR, Role.OPERATOR)
+        self.soak = hil_soak.Soak(SimpleNamespace(), self.root / "evidence", deadline_s=1e9)
+        self.soak.security = self.security
+        self.soak.admin = admin
+        self.soak.operator = self.security.login(*hil_soak.OPERATOR)
+        self.soak.logged_in_at = self.clock.now
+
+    def _sample_for(self, seconds: float) -> None:
+        """Mimic hold(): sample every SAMPLE_S, which also touches admin via view()."""
+        for _ in range(int(seconds / hil_soak.SAMPLE_S)):
+            self.clock.now += hil_soak.SAMPLE_S
+            self.soak.keep_sessions_alive()
+            self.security.authenticate(self.soak.admin.session)
+
+    def test_operator_session_survives_hold_longer_than_idle_timeout(self):
+        self._sample_for(2 * 3600)
+        actor = self.security.authenticate(self.soak.operator.session,
+                                           csrf=self.soak.operator.csrf, mutation=True)
+        self.assertEqual(actor.role, Role.OPERATOR)
+
+    def test_untouched_operator_session_would_expire_without_keepalive(self):
+        operator = self.soak.operator
+        self.clock.now += 1801
+        with self.assertRaises(AuthenticationError):
+            self.security.authenticate(operator.session)
+
+    def test_sessions_renewed_before_absolute_limit_for_24h_run(self):
+        first_admin, first_operator = self.soak.admin, self.soak.operator
+        self._sample_for(24 * 3600)
+        self.assertNotEqual(self.soak.admin.session, first_admin.session)
+        self.assertNotEqual(self.soak.operator.session, first_operator.session)
+        for tokens in (self.soak.admin, self.soak.operator):
+            self.security.authenticate(tokens.session, csrf=tokens.csrf, mutation=True)
+        events = [e["event"] for e in self.soak.events]
+        self.assertEqual(events.count("sessions_renewed"), 4)  # at 6, 12, 18, 24 h
+
+
+class SoakSummaryTests(unittest.TestCase):
+    def test_summary_written_and_not_passed_when_postcheck_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp) / "evidence"
+            hil = SimpleNamespace(temperature_min_c=20.0, temperature_max_c=30.0)
+            with patch.object(hil_soak, "require_hil_pin"), \
+                 patch.object(hil_soak, "hil_authorization_from_env", return_value=hil), \
+                 patch.object(hil_soak.Soak, "precheck", return_value=23.0), \
+                 patch.object(hil_soak.Soak, "connect", side_effect=RuntimeError("link down")), \
+                 patch.object(hil_soak.Soak, "postcheck",
+                              side_effect=ConnectionError("no route to chamber")):
+                result = hil_soak.main(["--evidence", str(evidence)])
+            self.assertEqual(result, 1)
+            summary = json.loads((evidence / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["status"], "ABORTED")
+            self.assertIn("link down", summary["reason"])
+            self.assertIn("final STOPPED unverified", summary["reason"])
+            timeline = (evidence / "timeline.jsonl").read_text(encoding="utf-8")
+            self.assertIn("postcheck_failed", timeline)
+
+
+if __name__ == "__main__":
+    unittest.main()
