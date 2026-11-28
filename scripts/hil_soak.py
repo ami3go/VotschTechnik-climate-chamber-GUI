@@ -116,6 +116,12 @@ class Soak:
     def postcheck(self, original_setpoint: float) -> None:
         chamber = self.direct()
         try:
+            # Never command a device that is not the authorized chamber: after an
+            # endpoint swap the address may belong to someone else's running test.
+            serial = str(chamber.serial_number).strip()
+            if serial != self.hil.expected_serial:
+                raise Abort(f"chamber identity changed (serial {serial!r}); NOT commanded "
+                            "- manual STOP at the authorized chamber required")
             if chamber.is_running:
                 self.log("postcheck_running_direct_stop")
                 chamber.stop()

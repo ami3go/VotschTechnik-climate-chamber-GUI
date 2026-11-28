@@ -130,7 +130,9 @@ class SoakSummaryTests(unittest.TestCase):
 class FakeChamber:
     """Direct-driver stand-in: ``stop()`` takes effect only if ``stop_works``."""
 
-    def __init__(self, *, running: bool, stop_works: bool = True) -> None:
+    def __init__(self, *, running: bool, stop_works: bool = True,
+                 serial: str = "99990000000001") -> None:
+        self.serial_number = serial
         self.is_running = running
         self.stop_works = stop_works
         self.temperature_set_point = 23.0
@@ -152,7 +154,8 @@ class SoakFinalStopTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.soak = hil_soak.Soak(SimpleNamespace(), Path(tmp.name), deadline_s=1e9)
+        self.soak = hil_soak.Soak(SimpleNamespace(expected_serial="99990000000001"),
+                                  Path(tmp.name), deadline_s=1e9)
         self.clock = FakeClock()
         for target, value in ((hil_soak.time, "monotonic"), (hil_soak.time, "sleep")):
             fake = self.clock if value == "monotonic" else self._sleep
@@ -168,6 +171,25 @@ class SoakFinalStopTests(unittest.TestCase):
         with patch.object(hil_soak.Soak, "direct", return_value=chamber), \
              self.assertRaisesRegex(RuntimeError, "not verified"):
             self.soak.postcheck(23.0)
+
+    def test_never_commands_a_device_with_a_different_serial(self):
+        """fault-serial rehearsal: postcheck wrote the setpoint to serial ...0002."""
+        swapped = FakeChamber(running=True, serial="99990000000002")
+        swapped.temperature_set_point = 25.0
+        with patch.object(hil_soak.Soak, "direct", return_value=swapped), \
+             self.assertRaisesRegex(hil_soak.Abort, "identity changed"):
+            self.soak.postcheck_with_retry(23.0, window_s=20)
+        self.assertEqual(swapped.stop_calls, 0)
+        self.assertTrue(swapped.is_running)
+        self.assertEqual(swapped.temperature_set_point, 25.0)
+
+    def test_stops_once_authorized_identity_returns(self):
+        swapped = FakeChamber(running=True, serial="99990000000002")
+        authorized = FakeChamber(running=True)
+        with patch.object(hil_soak.Soak, "direct", side_effect=[swapped, authorized]):
+            self.soak.postcheck_with_retry(23.0, window_s=20)
+        self.assertEqual(swapped.stop_calls, 0)
+        self.assertFalse(authorized.is_running)
 
     def test_retries_until_device_answers_and_stop_verified(self):
         silent = ConnectionError("timed out")
