@@ -1,0 +1,55 @@
+{
+  "status": "ABORTED",
+  "reason": "Abort: telemetry not GOOD for too long",
+  "duration_s": 145.3,
+  "samples": 17,
+  "running_samples": 13,
+  "non_good_samples": 4,
+  "measured_min_c": 25.0,
+  "measured_max_c": 25.0,
+  "latency_ms_max": 13,
+  "latency_ms_mean": 11,
+  "commands": [
+    {
+      "t_s": 29.1,
+      "utc": "2026-11-28T22:40:36+00:00",
+      "event": "command",
+      "action": "reconcile",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback"
+    },
+    {
+      "t_s": 29.2,
+      "utc": "2026-11-28T22:40:36+00:00",
+      "event": "command",
+      "action": "claim",
+      "state": "CONFIRMED",
+      "message": "Server operator-lease transition confirmed"
+    },
+    {
+      "t_s": 54.0,
+      "utc": "2026-11-28T22:41:01+00:00",
+      "event": "command",
+      "action": "set_temperature",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback",
+      "target_c": 25.0
+    },
+    {
+      "t_s": 55.0,
+      "utc": "2026-11-28T22:41:02+00:00",
+      "event": "command",
+      "action": "start",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback"
+    },
+    {
+      "t_s": 135.3,
+      "utc": "2026-11-28T22:42:22+00:00",
+      "event": "command",
+      "action": "stop",
+      "state": "UNKNOWN",
+      "message": "Command refused or unverified: ChamberProtocolError (Backend stop failed). Device state is not guaranteed."
+    }
+  ]
+}
