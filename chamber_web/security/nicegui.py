@@ -21,6 +21,10 @@ from .paths import security_directory
 _store: SecurityStore | None = None
 _store_lock = threading.Lock()
 
+# 64 hex characters plus room for a trailing newline / CRLF and a little
+# editor whitespace. Anything longer is not a valid key file.
+_COOKIE_KEY_READ_LIMIT = 72
+
 
 def get_security() -> SecurityStore:
     global _store
@@ -91,10 +95,16 @@ def cookie_secret() -> str:
                 "Insecure cookie key ownership or permissions; startup refused")
         with os.fdopen(fd, "r", encoding="ascii") as source:
             fd = -1
-            secret = source.read(66).strip()
+            # Bounded read, one character past the largest acceptable file
+            # (64 hex plus a little whitespace), so trailing content after a
+            # valid key is refused rather than silently ignored.
+            raw = source.read(_COOKIE_KEY_READ_LIMIT + 1)
     finally:
         if fd >= 0:
             os.close(fd)
+    if len(raw) > _COOKIE_KEY_READ_LIMIT:
+        raise RuntimeError("Invalid persistent cookie signing key; startup refused")
+    secret = raw.strip()
     if len(secret) != 64 or any(ch not in "0123456789abcdef" for ch in secret):
         raise RuntimeError("Invalid persistent cookie signing key; startup refused")
     return secret

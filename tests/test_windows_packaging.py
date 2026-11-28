@@ -184,9 +184,22 @@ class BuildScriptSourceTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         offline = (root / "scripts/build_windows_offline.ps1").read_text(encoding="utf-8")
         launcher = (root / "scripts/build_windows_launcher.ps1").read_text(encoding="utf-8")
-        self.assertIn("-BuildWheelhouseDir $buildWheelhouse -BuildLock $buildLock", offline)
+        self.assertIn("-BuildWheelhouseDir $buildWheelhouse -BuildLock $freezerLock", offline)
         self.assertIn('"--no-index", "--find-links", $BuildWheelhouseDir', launcher)
         self.assertIn('"--require-hashes", "-r", $BuildLock', launcher)
+        self.assertIn('"scripts.w02_freezer", "check-env"', launcher)
+
+    def test_reviewed_freeze_venv_never_gets_the_full_build_lock(self):
+        # Issue #117: the full build lock (cryptography/cffi) must stay in
+        # closure-venv; the frozen runtime venv receives only the freezer.
+        root = Path(__file__).resolve().parents[1]
+        offline = (root / "scripts/build_windows_offline.ps1").read_text(encoding="utf-8")
+        self.assertNotIn('Native $py @("-m", "pip", "install", "--disable-pip-version-check",\n'
+                         '                     "--no-index", "--find-links", $buildWheelhouse,\n'
+                         '                     "--require-hashes", "-r", $buildLock)', offline)
+        self.assertIn('"--require-hashes", "-r", $freezerLock', offline)
+        self.assertIn('"scripts.w02_freezer", "check-env"', offline)
+        self.assertIn('"scripts.w02_freezer", "check-bundle"', offline)
 
 
 if __name__ == "__main__":

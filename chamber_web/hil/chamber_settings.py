@@ -121,7 +121,7 @@ class ChamberSettings:
         if not (self.person_present_acknowledged or self.lab_mode or self.operational_mode):
             raise ChamberSafetyError(
                 "Physical chamber requires acknowledging that a person is present, "
-                "or enabling isolated lab mode")
+                "or enabling supervised operational or isolated lab mode")
         authorization = hil_authorization_from_env(self.hil_environment())
         self._validate_h02(authorization)
         return authorization
