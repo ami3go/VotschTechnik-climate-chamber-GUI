@@ -74,6 +74,32 @@ class SoakSessionTests(unittest.TestCase):
         self.assertEqual(events.count("sessions_renewed"), 4)  # at 6, 12, 18, 24 h
 
 
+class SoakReconcileTests(unittest.TestCase):
+    """A verified operator STOP no longer latches; reconcile is refused without a latch."""
+
+    def _soak(self, latched: bool):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        soak = hil_soak.Soak(SimpleNamespace(), Path(tmp.name), deadline_s=1e9)
+        soak.admin = SimpleNamespace(session="a", csrf="c")
+        soak.manual = SimpleNamespace(
+            chamber_id="emu", view=lambda *_: SimpleNamespace(stop_latched=latched))
+        return soak
+
+    def test_no_reconcile_after_unlatched_stop(self):
+        soak = self._soak(latched=False)
+        with patch.object(hil_soak.Soak, "require") as require:
+            soak.reconcile_if_latched()
+        require.assert_not_called()
+        self.assertEqual(soak.events[-1]["event"], "reconcile_not_needed")
+
+    def test_reconcile_when_latched(self):
+        soak = self._soak(latched=True)
+        with patch.object(hil_soak.Soak, "require") as require:
+            soak.reconcile_if_latched()
+        require.assert_called_once_with(soak.admin, "reconcile")
+
+
 class SoakSummaryTests(unittest.TestCase):
     def test_summary_written_and_not_passed_when_postcheck_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

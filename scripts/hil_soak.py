@@ -167,6 +167,17 @@ class Soak:
         if outcome.state.value != "CONFIRMED":
             raise Abort(f"{action} not confirmed: {outcome.state.value} {outcome.message}")
 
+    def reconcile_if_latched(self) -> None:
+        """Admin reconcile only when the controller actually holds a STOP/UNKNOWN latch.
+
+        Reconciling with no latch is refused by the controller and would abort the soak.
+        """
+        view = self.manual.view(self.admin.session, self.manual.chamber_id)
+        if view.stop_latched:
+            self.require(self.admin, "reconcile")
+        else:
+            self.log("reconcile_not_needed")
+
     def sample(self, phase: str, expect: OperationState) -> None:
         self.keep_sessions_alive()
         started = time.monotonic()
@@ -284,9 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         soak.connect()
         connected = True
-        view = soak.manual.view(soak.admin.session, soak.manual.chamber_id)
-        if view.stop_latched:
-            soak.require(soak.admin, "reconcile")  # chamber independently verified STOPPED
+        soak.reconcile_if_latched()  # chamber independently verified STOPPED by precheck
         soak.require(soak.operator, "claim")
         for index, (target, seconds) in enumerate(plan):
             soak.require(soak.operator, "set_temperature", target_c=target)
@@ -295,7 +304,8 @@ def main(argv: list[str] | None = None) -> int:
             soak.hold(f"run@{target:g}", seconds, OperationState.RUNNING)
         soak.require(soak.operator, "stop")
         soak.hold("stopped", args.stopped_pause, OperationState.STOPPED)
-        soak.require(soak.admin, "reconcile")
+        # A verified operator STOP no longer latches (WP-03); reconcile only a real latch.
+        soak.reconcile_if_latched()
         # STOP does not release the operator lease; claim only if it is free.
         if not soak.manual.view(soak.operator.session, soak.manual.chamber_id).owned_by_actor:
             soak.require(soak.operator, "claim")
