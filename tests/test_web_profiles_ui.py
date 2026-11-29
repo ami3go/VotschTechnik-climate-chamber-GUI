@@ -5,6 +5,7 @@ from typing import Callable
 
 import pytest
 
+from nicegui import ui
 from nicegui.testing import User
 
 from chamber_web.security.auth import Role, SecurityStore
@@ -58,8 +59,8 @@ async def test_profiles_page_requires_login_and_persists_between_sessions(
     await user.should_see("Profile Library")
     await user.should_see("Automotive Temperature Standards Library")
     await user.should_see("86 researched standards")
-    await user.should_see("All research candidates are UNAPPROVED")
-    await user.should_see("Create unapproved research draft")
+    await user.should_see("Library templates themselves never run")
+    await user.should_see("Load into editor")
     await user.should_see("Check partial (≥85%)")
     await user.should_see("85% refers to temperature setpoints only")
     await user.should_see("Profile Editor")
@@ -240,3 +241,62 @@ async def test_revoked_session_cannot_export_profile_revision(
     # the NiceGUI user fixture's "unexpected ERROR logs" guard stays strict.
     caplog.clear()
     get_profile_editor_service.cache_clear()
+
+
+async def test_library_template_loads_into_editor_and_runs_after_save_as(
+    create_user: Callable[[], User], monkeypatch, tmp_path,
+) -> None:
+    """Library -> editor shows every step -> Save as new name -> regular runnable profile."""
+    from chamber_web.security import nicegui as security_ui
+    from chamber_web.pages import profiles as profiles_page
+    from chamber_web.domain.profile import is_unapproved_automotive_template
+
+    monkeypatch.setenv("CHAMBER_PROFILE_DB", str(tmp_path / "profiles.sqlite3"))
+    profiles_page.get_profile_editor_service.cache_clear()
+    monkeypatch.setattr(profiles_page, "_execution_service", None)
+    store = SecurityStore(tmp_path / "security")
+    store.bootstrap_admin("test_admin", "StrongAdminPassword#1")
+    monkeypatch.setattr(security_ui, "_store", store)
+
+    user = create_user()
+    await user.open("/login")
+    user.find("Username").type("test_admin")
+    user.find("Password").type("StrongAdminPassword#1")
+    user.find("Sign in").click()
+    await user.should_see("SIMULATION", retries=50)
+    await user.open("/profiles")
+    await user.should_see("Automotive Temperature Standards Library")
+    selects = {e.props.get("label"): e for e in user.find(ui.select).elements}
+    standard = next(key for key, text in selects["Select standard / OEM"].options.items()
+                    if "ISO" in text and "16750" in text)
+    selects["Select standard / OEM"].value = standard
+    method = next(key for key in selects["Select method / temperature profile"].options
+                  if key == "ISO-STEP")
+    selects["Select method / temperature profile"].value = method
+    await user.should_see("Load into editor")
+    user.find("Load into editor").click()
+    await user.should_see("LIBRARY TEMPLATE", retries=30)
+
+    # Every generated step is in the editor grid.
+    grid = user.find(ui.aggrid).elements.pop()
+    rows = grid.options["rowData"]
+    assert len(rows) > 10
+    assert {row["target_temperature_c"] for row in rows} >= {"-40", "85"}
+
+    # Save on a template asks for a new name; the template itself never runs.
+    user.find("Save Revision").click()
+    await user.should_see("Save as new profile", retries=30)
+    user.find("New profile name").type("My ISO step sweep")
+    user.find(marker="save-as-confirm").click()
+    await user.should_see("Saved as new profile", retries=30)
+    editor = profiles_page.get_profile_editor_service()
+    headers = editor.profiles()
+    assert [h.name for h in headers] == ["My ISO step sweep"]
+    saved = editor.open(headers[0].profile_id)
+    assert not is_unapproved_automotive_template(saved.profile)
+    assert len(saved.profile.steps) == len(rows)
+
+    user.find("Run Loaded Revision").click()
+    await user.should_see("Started revision 1 in simulation", retries=50)
+    user.find("Stop Run").click()
+    await user.should_see("STOP requested", retries=50)

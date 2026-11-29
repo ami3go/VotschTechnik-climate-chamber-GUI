@@ -219,6 +219,19 @@ def _rows(draft: EditorDraft) -> list[dict]:
     return rows
 
 
+# Starting values for library templates whose source leaves a value to the
+# test plan (None = fixed by the source and must not be overridden).
+_LIBRARY_STARTING_VALUES: dict[str, dict[str, float]] = {
+    "ISO-COLD-OP": {"target": -40},
+    "ISO-HOT-OP": {"target": 85},
+    "IEC-COLD-METHOD": {"target": -25, "dwell": 7200},
+    "IEC-DRY-HEAT-METHOD": {"target": 85, "dwell": 7200},
+    "ISO-STEP": {"tmin": -40, "tmax": 85, "dwell": 1800},
+    "LV-K-02": {"dwell": 600},
+    "LV-K-03": {"dwell": 172800},
+}
+
+
 def profile_preview_points(steps) -> tuple[list[list[float]], float]:
     """Approximate temperature-over-time points for the editor preview.
 
@@ -306,6 +319,8 @@ def profiles_page() -> None:
             else:
                 button.enable()
         status_label.set_text(
+            ("LIBRARY TEMPLATE · review the steps, then Save as new profile to run it · "
+             if service.is_library_template(draft) else "") +
             ("New / unsaved" if draft.profile_id is None else
              f"ID {draft.profile_id} · loaded revision {draft.viewed_revision} "
              f"/ head at open {draft.expected_revision}") +
@@ -440,6 +455,9 @@ def profiles_page() -> None:
     def save() -> None:
         require_edit()
         nonlocal draft
+        if service.is_library_template(draft):
+            open_save_as()  # a library template becomes yours only under a new name
+            return
         try:
             draft = service.save(draft)
             populate()
@@ -455,6 +473,33 @@ def profiles_page() -> None:
             ui.notify("Stale revision: changes NOT saved", color="negative", timeout=9000)
         except (ValueError, ProfileNotFoundError) as exc:
             notice_error(exc)
+
+    def open_save_as() -> None:
+        require_edit()
+        library = service.is_library_template(draft)
+        save_as_name.value = "" if library else (draft.profile.name[:153] + " (Copy)")[:160]
+        save_as_note.set_text(
+            "This library template is loaded into the editor. Saving it under your own "
+            "name creates a regular profile you can edit and run; the library template "
+            "itself never runs. Temperature steps only — not a qualified standard test."
+            if library else
+            "Saves the steps shown in the editor as a new profile with its own history.")
+        save_as_dialog.open()
+
+    def save_as() -> None:
+        require_edit()
+        nonlocal draft
+        try:
+            draft = service.save_as(draft, save_as_name.value)
+        except (ValueError, ProfileNotFoundError) as exc:
+            notice_error(exc)
+            return
+        save_as_dialog.close()
+        populate()
+        refresh_library()
+        profile_select.value = draft.profile_id
+        ui.notify(f"Saved as new profile “{draft.profile.name}” (revision 1)",
+                  color="positive")
 
     def duplicate() -> None:
         require_edit()
@@ -593,6 +638,17 @@ def profiles_page() -> None:
             coverage_label.set_text("")
             return
         partial = candidate.id in PARTIAL_METHOD_IDS
+        if candidate.can_make_draft or partial:
+            # Editable starting values so a template loads in one click; every
+            # value then appears in the editor grid for review before saving.
+            start = _LIBRARY_STARTING_VALUES.get(candidate.id, {})
+            template_target.value = start.get("target")
+            template_duration.value = start.get("dwell")
+            partial_min.value = start.get("tmin")
+            partial_max.value = start.get("tmax")
+            template_tolerance.value = template_tolerance.value or 2
+            template_stabilization.value = template_stabilization.value or 300
+            template_reach.value = template_reach.value or 7200
         method_detail.set_text(
             f"{candidate.standard} {candidate.method} · {candidate.temperatures} · "
             f"{candidate.sequence} · DUT: {candidate.dut_state}. "
@@ -607,7 +663,7 @@ def profiles_page() -> None:
             + "No automatic qualification or chamber execution.")
         if candidate.can_make_draft and can_mutate:
             make_candidate_button.enable()
-            coverage_label.set_text("Unapproved single-exposure research candidate.")
+            coverage_label.set_text("Template ready — Load into editor to see and change every step.")
         elif partial:
             check_partial_coverage()
         else:
@@ -649,9 +705,11 @@ def profiles_page() -> None:
                 raise ValueError("This method is research-only; no draft generator")
             selected_step = 0
             populate()
-            ui.notify("UNAPPROVED research draft loaded (partially where marked). "
-                      "Execution blocked in all modes; save only for review.",
-                      color="warning", timeout=7000)
+            ui.notify("Library template loaded into the editor. Review every step, "
+                      "change what you need, then Save as new profile to run it.",
+                      color="info", timeout=7000)
+            ui.run_javascript("document.getElementById('profile-editor')"
+                              "?.scrollIntoView({behavior:'smooth',block:'start'})")
         except (ValueError, TypeError) as exc:
             notice_error(exc)
 
@@ -774,6 +832,15 @@ def profiles_page() -> None:
     # Dynamic imports are not used: everything needed for Windows/offline
     # packaging is in the installed NiceGUI/Python dependency closure.
     columns_fields = {column["field"] for column in columns if column["field"] != "step"}
+    with ui.dialog() as save_as_dialog, ui.card().classes("w-full").style("max-width:480px"):
+        ui.label("Save as new profile").classes("panel-heading")
+        save_as_note = ui.label("").classes("text-sm text-grey-8")
+        save_as_name = ui.input("New profile name").props(
+            "outlined dense autofocus maxlength=160").classes("w-full")
+        with ui.row().classes("gap-2 justify-end w-full"):
+            ui.button("Cancel", on_click=save_as_dialog.close).props("flat no-caps")
+            ui.button("Save as new profile", icon="save", on_click=save_as).props(
+                "unelevated no-caps").mark("save-as-confirm")
     with ui.dialog() as import_dialog:
         with ui.card().classes("w-full").style("max-width:520px"):
             ui.label("Import canonical CSV / ZIP or legacy six-column CSV").classes(
@@ -825,6 +892,9 @@ def profiles_page() -> None:
                             duplicate_button = ui.button(
                                 "Duplicate Profile", icon="content_copy",
                                 on_click=duplicate).props("outline no-caps dense")
+                            save_as_button = ui.button(
+                                "Save as new…", icon="drive_file_rename_outline",
+                                on_click=open_save_as).props("outline no-caps dense")
                             save_button = ui.button("Save Revision", icon="save",
                                                     on_click=save).props(
                                                         "unelevated no-caps dense")
@@ -1016,9 +1086,11 @@ def profiles_page() -> None:
                         with ui.column().classes("gap-2 w-full"):
                             ui.label(
                                 "86 researched standards · 60 extracted method variants. "
-                                "All research candidates are UNAPPROVED and blocked at "
-                                "execution. No profile is automatically added to the saved "
-                                "library."
+                                "Pick a method and load it into the editor to see every "
+                                "step. Save it under your own name to get a regular profile "
+                                "you can change and run. Library templates themselves never "
+                                "run, and a saved profile is temperature steps only — not a "
+                                "qualified standard test."
                             ).classes("pf-warn")
                             standard_select = ui.select(
                                 {item.id: f"{item.standard} · {item.id}" for item in standards},
@@ -1066,9 +1138,9 @@ def profiles_page() -> None:
                                     "Reach watchdog seconds (required)", min=1
                                 ).props("outlined dense")
                             make_candidate_button = ui.button(
-                                "Create unapproved research draft",
-                                icon="science", on_click=make_template_draft,
-                            ).props("outline dense no-caps")
+                                "Load into editor",
+                                icon="open_in_new", on_click=make_template_draft,
+                            ).props("unelevated dense no-caps")
                             make_candidate_button.disable()
                             ui.label(
                                 "PARTIALLY means >=85% of extracted temperature setpoint "
@@ -1079,7 +1151,8 @@ def profiles_page() -> None:
                                 "clause and physical facility qualification remain mandatory."
                             ).classes("pf-hint")
     if not can_mutate:
-        for button in (new_button, discard_button, duplicate_button, import_button):
+        for button in (new_button, discard_button, duplicate_button, import_button,
+                       save_as_button):
             button.disable()
     refresh_library()
     populate()

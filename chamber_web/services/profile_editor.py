@@ -9,6 +9,7 @@ from zipfile import BadZipFile
 
 from chamber_web.domain.chamber import ChamberCapabilities, validate_chamber_id
 from chamber_web.domain.profile import (
+    UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX, is_unapproved_automotive_template,
     MAX_BYTES, MAX_STEPS, ParsedProfile, ProfileStep, export_profile_zip,
     format_digital_outputs, import_profile_zip, output_directive,
     parse_digital_outputs, parse_profile_csv,
@@ -289,6 +290,73 @@ class ProfileEditorService:
                 expected_revision=draft.expected_revision)
         return EditorDraft(profile, header.profile_id, header.current_revision,
                            header.current_revision)
+
+    @staticmethod
+    def is_library_template(draft: EditorDraft) -> bool:
+        """A draft that still carries the automotive-library research marker."""
+        return is_unapproved_automotive_template(draft.profile)
+
+    def adopt_library_draft(self, draft: EditorDraft, name: object) -> EditorDraft:
+        """Turn a library template into the operator's own, unsaved profile.
+
+        Explicit operator step: the template must be given a new name. The
+        result is a NEW profile (never a revision of the template), with the
+        research marker replaced by plain provenance, so it runs through
+        exactly the same execution checks as a hand-written profile. The
+        library template itself stays non-runnable.
+        """
+        if not self.is_library_template(draft):
+            raise ValueError("Not a library template")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Give the profile a new name")
+        name = name.strip()
+        if name == draft.profile.name.strip() and draft.profile_id is None:
+            raise ValueError("Give the library profile a new name before saving it")
+        source = ""
+        for text in (draft.profile.migration_warning or "",
+                     *(step.notes for step in draft.profile.steps)):
+            if isinstance(text, str) and text.startswith(UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX):
+                source = text[len(UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX):].split()[0]
+                break
+        origin = f"Library {source}" if source else "Library template"
+
+        def plain(text: str) -> str:
+            if isinstance(text, str) and text.startswith(UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX):
+                rest = text[len(UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX):]
+                rest = rest.split(" ", 1)[1].lstrip("· ") if " " in rest else ""
+                return (origin + (" · " + rest if rest else ""))[:4096]
+            return text
+
+        steps = tuple(replace(step, notes=plain(step.notes)) for step in draft.profile.steps)
+        description = draft.profile.description or ""
+        for marker in ("UNAPPROVED automotive research candidate. DO NOT RUN. ",
+                       "UNAPPROVED / PARTIALLY: "):
+            if description.startswith(marker):
+                description = description[len(marker):]
+        description = (f"Based on automotive library template {source or ''}".rstrip()
+                       + " (research extraction, not a qualified standard test). "
+                       + description)[:4096]
+        profile = replace(
+            draft.profile, name=name[:160], steps=steps, description=description,
+            migration_warning=(f"Derived from {'library ' + source if source else 'a library template'}"
+                               "; temperature steps only — "
+                               "not a qualified standard test"))
+        if is_unapproved_automotive_template(profile):
+            raise ValueError("Library marker could not be removed")
+        return EditorDraft(validate_editor_profile(profile), dirty=True)
+
+    def save_as(self, draft: EditorDraft, name: object) -> EditorDraft:
+        """Save the current content as a NEW profile with its own name.
+
+        Library templates go through :meth:`adopt_library_draft`; any other
+        profile (including a historical revision) is copied unchanged.
+        """
+        if self.is_library_template(draft):
+            return self.save(self.adopt_library_draft(draft, name))
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Give the profile a new name")
+        profile = replace(draft.profile, name=name.strip()[:160])
+        return self.save(EditorDraft(validate_editor_profile(profile), dirty=True))
 
     def duplicate(self, draft: EditorDraft) -> EditorDraft:
         profile = replace(draft.profile, name=(draft.profile.name[:153] + " (Copy)")[:160])

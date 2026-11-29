@@ -59,6 +59,25 @@ The remaining **54 methods** are **research-only previews** for now, except the 
 - The persisted `ParsedProfile.migration_warning` starts with `AUTOMOTIVE_RESEARCH_TEMPLATE_UNAPPROVED:`; the same marker is embedded in the first step's notes to survive lossy canonical CSV export/import.
 - **Both** `ProfileExecutionService.start()` and `ProfileRunner.start()` reject profiles carrying either marker, **before releasing manual control or acquiring the controller lease**. This includes simulation, lab and supervised modes.
 - A deliberate, separately reviewed production-profile design/approval workflow is required to execute a standards-based method. **This PR does not implement approval**, and it does not certify a programmed chamber test as compliant with any OEM requirement.
+
+### Using a library template as your own profile (2026-11-29, owner decision)
+
+- **Load into editor** (Profiles → Automotive Temperature Standards Library) opens the template
+  in the Profile Editor with every generated step, the temperature preview and all fields
+  editable. The page pre-fills *editable starting values* (tolerance 2 °C, stabilization 300 s,
+  reach watchdog 7200 s, and a target/dwell/Tmin/Tmax where the source leaves it to the test
+  plan); the service functions still require explicit values, and every value is visible in the
+  grid before saving.
+- The loaded template itself still carries the marker and is still refused by both execution
+  layers. **Save Revision** on a template opens **Save as new profile**, which requires a new
+  name and calls `ProfileEditorService.adopt_library_draft`: the result is a **new** profile
+  (never a revision of the template) whose marker is replaced by plain provenance
+  (`Derived from library <method>; temperature steps only — not a qualified standard test`).
+- That operator-named profile is a regular profile: it runs through exactly the same admission,
+  envelope, lease, STOP and physical gates as any hand-written profile. Saving it is the
+  operator's explicit approval of the steps for their use; it is **not** a claim of standard
+  compliance.
+- **Save as new…** is also available for ordinary profiles (copy under a new name).
 - Generic existing profiles are not affected. Editing/clearing the source marker is not an approval process; operational controls, revision approval and user authorization must be enforced by a future explicit lifecycle feature.
 
 ## Watchdogs and acceptance boundaries
