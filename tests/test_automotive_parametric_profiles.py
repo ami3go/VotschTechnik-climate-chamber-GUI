@@ -108,3 +108,40 @@ def test_partial_method_keeps_every_setpoint_without_coverage_gate():
                                       stabilize_s=300, reach_timeout_s=7200,
                                       keep_unsupported=True)
     assert len(no_caps.profile.steps) == 29
+
+
+# ---- generic test-family profiles for standards without extracted methods ----
+from chamber_web.services.automotive_family_profiles import (  # noqa: E402
+    classify, family_methods, family_methods_by_standard,
+)
+from chamber_web.services.automotive_profile_templates import standard_templates  # noqa: E402
+
+
+def test_every_standard_without_methods_gets_generic_family_profiles():
+    by_standard = family_methods_by_standard()
+    without = [s.id for s in standard_templates() if not s.method_ids]
+    assert len(without) == 64
+    assert set(by_standard) == set(without)
+    assert all(by_standard[s] for s in without)
+
+
+@pytest.mark.parametrize("method_id", [m.id for m in family_methods()])
+def test_generic_family_profile_invents_no_values_and_builds_once_set(method_id):
+    recipe = recipe_for(method_id)
+    defaults = {p.key: p.default for p in recipe.params if p.default is not None}
+    assert set(defaults) <= {"cycles"}  # only the structural "one exposure"
+    with pytest.raises(ValueError, match="Set these parameters first"):
+        parametric_draft(method_id, {}, **COMMON)
+    draft = parametric_draft(method_id, _required(method_id), **COMMON)
+    assert is_unapproved_automotive_template(draft.profile)
+    assert draft.profile.description.startswith("UNAPPROVED / PARAMETRIC")
+
+
+def test_family_classification_examples():
+    assert classify("Thermal shock") == ("SHOCK",)
+    assert classify("Climatic tests; cold/hot/cycles") == ("COLD", "HOT", "CYCLE")
+    assert classify("Temperature/humidity climate cycling") == ("DAMP",)
+    assert classify("Solar radiation with elevated temperature") == ("SOLAR",)
+    assert classify("Performance testing under different ambient temperatures") == ("LEVELS",)
+    assert classify("Temperature tests listed in accredited lab schedule") == (
+        "COLD", "HOT", "CYCLE")  # vague text: the generic set

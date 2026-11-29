@@ -124,3 +124,24 @@ the chamber check — not the library — decides whether a profile may run.
   panel shows, before Run, every step this chamber cannot do (range,
   gradients, outputs) and keeps Run disabled; the runner's start preflight
   re-checks the same against live capabilities.
+
+## Generic test-family profiles for the other 64 standards (2026-11-29)
+
+64 of the 86 standards have no public numeric schedule (OEM-controlled or
+grade/component-dependent). `services/automotive_family_profiles.py` reads each
+record's test-family text and offers one **generic** profile per family it
+names: cold soak, heat soak / ageing, temperature cycling, thermal shock
+(single-chamber approximation), damp-heat cycle (temperature part),
+elevated-temperature soak (solar, temperature part), ambient soak for
+power/current cycling, and multi-temperature levels. Vague records get the
+generic set (cold, heat, cycling). 148 profiles in total.
+
+No value is invented: every temperature, hold time and cycle count is an empty
+required parameter to be taken from the controlling document (the only default
+is the structural "one exposure" for soaks). What a family cannot represent
+(humidity, shock transfer, irradiance, DUT power) is stated in the description.
+They behave like the other library templates: marked unapproved, never run,
+and a copy saved under the operator's own name is checked against the chamber.
+
+The explorer filter now matches a node's whole path, so typing a standard or
+folder name shows everything inside it.

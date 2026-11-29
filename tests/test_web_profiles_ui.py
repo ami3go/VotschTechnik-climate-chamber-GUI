@@ -430,6 +430,17 @@ async def test_library_templates_load_one_after_another_without_discard_prompt(
     user.find(marker="load-template").click()
     await user.should_see("ISO-CYCLE-HEAVY (parametric)", retries=30)
 
+    # Standards without a public schedule offer generic test-family profiles.
+    tree.trigger("update:selected", "method:S044:S044-SHOCK")
+    await user.should_see("GENERIC test-family profile")
+    user.find(marker="param-Tmin").type("-40")
+    user.find(marker="param-Tmax").type("90")
+    user.find(marker="param-hold_tmin").type("30")
+    user.find(marker="param-hold_tmax").type("30")
+    user.find(marker="param-cycles").type("10")
+    user.find(marker="load-template").click()
+    await user.should_see("S044-SHOCK (parametric)", retries=30)
+
     # A profile the chamber cannot do still loads and saves, but Run is blocked.
     tree.trigger("update:selected", "method:S028:LV-K-03")
     user.find(marker="load-template").click()
