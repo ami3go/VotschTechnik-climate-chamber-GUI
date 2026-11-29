@@ -123,5 +123,7 @@ async def test_operator_runs_one_profile_on_two_chambers_from_the_chambers_page(
     group = application.group_runs().groups()[0]
     assert group.status == "RUNNING"
     assert {m.chamber_id for m in group.members} == {"demo-chamber", "sim-2"}
+    # The group list redraws after the start; allow a slow CI runner to catch up.
+    await user.should_see(marker=f"stop-group-{group.group_id}", retries=50)
     user.find(marker=f"stop-group-{group.group_id}").click()
     await user.should_see("STOP sent to each chamber", retries=50)

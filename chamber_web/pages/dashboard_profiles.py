@@ -51,9 +51,12 @@ def _build():
     shown: ProfileRevision | None = None
     shown_key: tuple[str, int] | None = None
     rendered_progress: tuple | None = None
+    syncing_selection = False
 
     def selection_changed(profile_id: str | None) -> None:
         nonlocal selected
+        if syncing_selection:
+            return  # programmatic restore from refresh_run, not an operator choice
         if not require_authenticated_page(touch=False):
             return
         try:
@@ -189,6 +192,7 @@ def _build():
 
     def refresh_run() -> None:
         nonlocal selected, shown, shown_key, rendered_progress, current_view
+        nonlocal syncing_selection
         if not require_authenticated_page(touch=False):
             return
         try:
@@ -216,7 +220,17 @@ def _build():
                     editor.chamber_id, view.profile_id, revision=view.revision)
                 selected = previous
                 if profile_select.value != view.profile_id:
-                    profile_select.value = view.profile_id
+                    # The run may use a revision saved after this page loaded
+                    # (e.g. a group-run copy): list it first, otherwise the
+                    # select would reset the value and re-enter this refresh.
+                    if view.profile_id not in profile_select.options:
+                        refresh_library()
+                    if view.profile_id in profile_select.options:
+                        syncing_selection = True
+                        try:
+                            profile_select.value = view.profile_id
+                        finally:
+                            syncing_selection = False
             except (ValueError, ProfileNotFoundError, ProfileSchemaError, OSError):
                 pass
         for button, enabled_flag in (

@@ -225,3 +225,46 @@ async def test_dashboard_physical_execution_remains_locked(
         security.login("test_admin", "StrongAdminPassword#1").session
     ).can_start
     assert isolated.runner is None
+
+
+async def test_dashboard_follows_a_run_of_a_profile_saved_after_the_page_loaded(
+    create_user: Callable[[], User], monkeypatch, tmp_path,
+) -> None:
+    """Regression (Windows CI): a run started elsewhere (e.g. a group-run copy)
+    uses a profile the open dashboard has not listed yet. Restoring the
+    selection must list it first, not loop select reset -> change -> refresh
+    until RecursionError."""
+    from chamber_web.security import nicegui as security_ui
+    from chamber_web.pages import profiles as profiles_page
+
+    monkeypatch.setenv("CHAMBER_PROFILE_DB", str(tmp_path / "profiles.sqlite3"))
+    profiles_page.get_profile_editor_service.cache_clear()
+    monkeypatch.setattr(profiles_page, "_execution_service", None)
+    security = SecurityStore(tmp_path / "security")
+    security.bootstrap_admin("test_admin", "StrongAdminPassword#1")
+    monkeypatch.setattr(security_ui, "_store", security)
+
+    user = create_user()
+    await user.open("/login")
+    user.find("Username").type("test_admin")
+    user.find("Password").type("StrongAdminPassword#1")
+    user.find("Sign in").click()
+    await user.should_see("SIMULATION", retries=50)
+    await user.open("/")
+    await user.should_see("No saved profiles", retries=50)
+
+    editor = profiles_page.get_profile_editor_service()
+    draft = editor.set_metadata(editor.new_draft(), "name", "Started elsewhere")
+    draft = editor.edit_step(draft, 0, "dwell_s", "0")
+    saved = editor.save(draft)
+    execution = profiles_page.get_profile_execution_service()
+    other = security.login("test_admin", "StrongAdminPassword#1")
+    await execution.start_async(other.session, other.csrf, saved.profile_id, 1)
+
+    await user.should_see("Started elsewhere rev 1", retries=60)
+    for _ in range(60):
+        if _profile_select(user).value == saved.profile_id:
+            break
+        await asyncio.sleep(0.05)
+    assert _profile_select(user).value == saved.profile_id
+    await asyncio.to_thread(execution.cancel, other.session, other.csrf)
