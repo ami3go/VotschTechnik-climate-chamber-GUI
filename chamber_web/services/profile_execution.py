@@ -87,6 +87,22 @@ class RunView:
     stop_procedure_confirmed: bool = False
     lab: bool = False
     admin_override: bool = False
+    # Seconds spent in the current scheduled step (display only).
+    step_elapsed_s: float | None = None
+
+
+def _current_step_elapsed(events, step_index: int) -> float | None:
+    """Time in the current step from the run's own event clock (display only)."""
+    if not events:
+        return None
+    started = None
+    for event in reversed(events):
+        if event.step_index != step_index:
+            break
+        started = event.monotonic_elapsed_s
+    if started is None:
+        return None
+    return max(0.0, events[-1].monotonic_elapsed_s - started)
 
 
 class ProfileExecutionService:
@@ -605,6 +621,8 @@ class ProfileExecutionService:
             for event in (runner.events[-50:] if runner is not None else ())
             if event.kind != "SAMPLE"
         )
+        step_elapsed = (_current_step_elapsed(runner.events, step)
+                        if runner is not None and active else None)
         mine = snapshot is not None and snapshot.operator_id == actor.username
         stop_confirmed = self.stop_procedure_confirmed(actor.username)
         lab_restart_ready = self._lab_restart_recoverable(health)
@@ -638,6 +656,7 @@ class ProfileExecutionService:
             stop_confirmed,
             self._lab is not None,
             admin_override,
+            step_elapsed,
         )
 
     async def shutdown(self) -> None:
