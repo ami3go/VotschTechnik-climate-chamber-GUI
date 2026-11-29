@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import math
 import os
+import importlib
+import importlib.util
 import re
+import sys
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from chamber_web.domain.chamber import ChamberSafetyError
@@ -93,6 +97,10 @@ class AdapterSpec:
     factory: Callable[[AdapterContext], Any]
     source: str = "built-in"
     description: str = ""
+    # Optional read-only network discovery: ``discover(network) -> devices``.
+    # Each device must expose ``address`` and ``serial_number``. Never connects
+    # a controller; only hardware adapters may offer it.
+    discover: Callable[[str | None], Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.key, str) or not _KEY.fullmatch(self.key):
@@ -101,6 +109,22 @@ class AdapterSpec:
             raise ChamberSafetyError("Adapter label is required")
         if type(self.physical) is not bool or not callable(self.factory):
             raise ChamberSafetyError("Adapter spec is malformed")
+        if self.discover is not None and (not self.physical or not callable(self.discover)):
+            raise ChamberSafetyError("Only hardware adapters may offer callable discovery")
+
+
+class DiscoveredChamber:
+    """A discovered device tagged with the adapter key that found it."""
+
+    def __init__(self, adapter_key: str, device):
+        self.adapter_key = adapter_key
+        self._device = device
+
+    def __getattr__(self, name):
+        return getattr(self._device, name)
+
+    def __repr__(self) -> str:
+        return f"DiscoveredChamber({self.adapter_key!r}, {self._device!r})"
 
 
 @dataclass(frozen=True)
@@ -117,20 +141,36 @@ def _simulator_factory(context: AdapterContext):
                        ramp_range_c_per_min=simulated_ramp_range())
 
 
-def _votsch_factory(context: AdapterContext):
-    from .votsch import VotschBackend
-    return VotschBackend(context.config.chamber_id, context.config.address or "",
-                         hil=context.authorization,
-                         hil_driver_factory=context.hil_driver_factory,
-                         gradient_writes=context.gradient_writes)
-
-
 BUILT_IN_ADAPTERS = (
     AdapterSpec("simulator", "Simulator (no hardware)", False, _simulator_factory,
                 description="In-memory simulated chamber"),
-    AdapterSpec("votsch", "Vötsch climate chamber (TCP/IP)", True, _votsch_factory,
-                description="External VotschTechnik-climate-chamber-Python driver"),
 )
+
+# First-party plugins shipped in this repository's ``plugins/`` folder. They
+# are reviewed with the GUI, so they load without the allow-list, through the
+# same isolated path as third-party plugins. A newer copy installed into the
+# server environment (``pip install chamber-adapter-votsch``) takes precedence
+# because the bundled folders are appended to the END of ``sys.path``.
+BUNDLED_PLUGINS = {
+    "votsch": ("votsch", "chamber_adapter_votsch.adapter", "adapter_spec"),
+}
+BUNDLED_PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "plugins"
+_bundled_paths_lock = threading.Lock()
+
+
+def ensure_bundled_plugin_paths() -> None:
+    """Make in-repo plugin packages importable (no-op when frozen or missing).
+
+    Only fixed folders listed in ``BUNDLED_PLUGINS`` are added; nothing here
+    is derived from user input.
+    """
+    with _bundled_paths_lock:
+        for folder, _module, _attr in BUNDLED_PLUGINS.values():
+            path = BUNDLED_PLUGIN_ROOT / folder
+            if path.is_dir() and str(path) not in sys.path:
+                sys.path.append(str(path))
+
+
 # Chamber settings use the adapter key; controller configs keep their
 # historical backend ids.
 BACKEND_ID_FOR_ADAPTER = {"simulator": "fake"}
@@ -141,12 +181,15 @@ def backend_id_for(adapter_key: str) -> str:
 
 
 class AdapterRegistry:
-    def __init__(self, specs: tuple[AdapterSpec, ...] = BUILT_IN_ADAPTERS):
+    def __init__(self, specs: tuple[AdapterSpec, ...] = BUILT_IN_ADAPTERS, *,
+                 bundled: bool = True):
         self._lock = threading.Lock()
         self._specs: dict[str, AdapterSpec] = {}
         self._unavailable: list[UnavailableAdapter] = []
         for spec in specs:
             self.register(spec)
+        if bundled:
+            self.load_bundled()
 
     def register(self, spec: AdapterSpec) -> None:
         if not isinstance(spec, AdapterSpec):
@@ -174,6 +217,76 @@ class AdapterRegistry:
     def is_physical(self, key: str) -> bool:
         return self.get(key).physical
 
+    def discover(self, network: str | None = None) -> list[DiscoveredChamber]:
+        """Run every hardware adapter's read-only discovery.
+
+        Each result is tagged with its adapter key so the UI can preselect the
+        right driver. One adapter's failure does not hide another's results;
+        if nothing was found and any adapter failed, the first error is raised.
+        """
+        found: list[DiscoveredChamber] = []
+        errors: list[Exception] = []
+        offered = [s for s in self.available() if s.discover is not None]
+        if not offered:
+            raise RuntimeError("No installed chamber driver offers network discovery")
+        for spec in offered:
+            try:
+                devices = spec.discover(network)
+            except (ValueError, RuntimeError) as exc:
+                errors.append(exc)
+                continue
+            found.extend(DiscoveredChamber(spec.key, d) for d in devices)
+        if not found and errors:
+            raise errors[0]
+        return found
+
+    def load_bundled(self) -> None:
+        """Load the repository's first-party plugins; failures are isolated."""
+        ensure_bundled_plugin_paths()
+        for name, (_folder, module_name, attr) in BUNDLED_PLUGINS.items():
+            if name in self._registered_names():
+                continue
+
+            def load(module_name=module_name, attr=attr):
+                return getattr(importlib.import_module(module_name), attr)
+
+            self._load_point(name, load, self._bundled_source(module_name))
+
+    def _registered_names(self) -> set[str]:
+        with self._lock:
+            return set(self._specs)
+
+    @staticmethod
+    def _bundled_source(module_name: str) -> str:
+        """Which copy loaded: the in-repo one, or one installed as an update."""
+        package = module_name.split(".", 1)[0]
+        try:
+            spec = importlib.util.find_spec(package)
+        except (ImportError, ValueError):
+            return "bundled plugin"
+        origin = Path(spec.origin).resolve() if spec and spec.origin else None
+        if origin is None or BUNDLED_PLUGIN_ROOT in origin.parents:
+            return "bundled plugin"
+        return "installed plugin"
+
+    def _load_point(self, name: str, loader: Callable[[], Any], source: str) -> None:
+        try:
+            loaded = loader()
+            specs = loaded() if callable(loaded) and not isinstance(loaded, AdapterSpec) else loaded
+            if isinstance(specs, AdapterSpec):
+                specs = (specs,)
+            specs = tuple(specs)
+            if not specs or not all(isinstance(s, AdapterSpec) for s in specs):
+                raise ChamberSafetyError("entry point must return AdapterSpec(s)")
+            for spec in specs:
+                self.register(AdapterSpec(spec.key, spec.label, spec.physical,
+                                          spec.factory, source, spec.description,
+                                          spec.discover))
+        except Exception as exc:  # isolate any plugin failure
+            with self._lock:
+                self._unavailable.append(UnavailableAdapter(
+                    name, source, f"{type(exc).__name__}: {exc}"))
+
     def load_plugins(self, allowlist: str | None = None, *, entry_points=None) -> None:
         """Load allow-listed third-party adapters; failures are isolated."""
         raw = os.environ.get(PLUGIN_ALLOWLIST_ENV, "") if allowlist is None else allowlist
@@ -188,22 +301,10 @@ class AdapterRegistry:
             if point.name not in allowed:
                 continue
             found.add(point.name)
-            source = f"plugin:{point.name}"
-            try:
-                loaded = point.load()
-                specs = loaded() if callable(loaded) and not isinstance(loaded, AdapterSpec) else loaded
-                if isinstance(specs, AdapterSpec):
-                    specs = (specs,)
-                specs = tuple(specs)
-                if not specs or not all(isinstance(s, AdapterSpec) for s in specs):
-                    raise ChamberSafetyError("entry point must return AdapterSpec(s)")
-                for spec in specs:
-                    self.register(AdapterSpec(spec.key, spec.label, spec.physical,
-                                              spec.factory, source, spec.description))
-            except Exception as exc:  # isolate any plugin failure
-                with self._lock:
-                    self._unavailable.append(UnavailableAdapter(
-                        point.name, source, f"{type(exc).__name__}: {exc}"))
+            if point.name in BUNDLED_PLUGINS and point.name in self._registered_names():
+                # The bundled loader already imported the newest copy on sys.path.
+                continue
+            self._load_point(point.name, point.load, f"plugin:{point.name}")
         for name in sorted(allowed - found):
             with self._lock:
                 self._unavailable.append(UnavailableAdapter(

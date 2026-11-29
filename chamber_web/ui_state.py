@@ -70,7 +70,7 @@ class ChamberIdentityDisplay:
 
 def project_chamber_identity(
     view: DashboardView, *, configured_address: str | None = None,
-    expected_serial: str | None = None,
+    expected_serial: str | None = None, physical_backend_id: str = "votsch",
 ) -> ChamberIdentityDisplay:
     """Display server-owned configuration without inventing verified hardware.
 
@@ -92,7 +92,7 @@ def project_chamber_identity(
     matching = (
         identity is not None
         and not identity.is_simulation
-        and identity.backend_id == "votsch"
+        and identity.backend_id == physical_backend_id
         and identity.chamber_id == view.chamber_id
         and bool(expected_serial)
         and identity.serial_number == expected_serial

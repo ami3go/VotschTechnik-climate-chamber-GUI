@@ -157,7 +157,8 @@ class ChamberRuntime:
                                           disconnect_on_close=True)
         self.manual = ManualControlService(
             self.manager, self.dashboard, AuthorizedChamber(self.manager, security),
-            security, self.chamber_id, physical_hil=hil)
+            security, self.chamber_id, physical_hil=hil,
+            physical_backend_id=config.backend_id)
         return self
 
     # --- identity / presentation -------------------------------------------

@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from chamber_web.adapters.fake import FakeBackend
 from chamber_web.adapters.registry import (
-    AdapterContext, AdapterRegistry, AdapterSpec, BUILT_IN_ADAPTERS,
+    BUILT_IN_ADAPTERS, BUNDLED_PLUGINS, AdapterContext, AdapterRegistry, AdapterSpec,
 )
 from chamber_web.domain.chamber import (
     ChamberConnectionError, ChamberIdentity, ChamberSafetyError, OperationState,
@@ -83,6 +83,33 @@ class AdapterRegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ChamberSafetyError, "Unknown"):
             registry.get("nope")
 
+    def test_votsch_is_a_bundled_plugin_not_a_built_in(self):
+        self.assertNotIn("votsch", {s.key for s in BUILT_IN_ADAPTERS})
+        spec = AdapterRegistry().get("votsch")
+        self.assertEqual(spec.source, "bundled plugin")
+        self.assertIsNotNone(spec.discover)
+        self.assertNotIn("votsch", {s.key for s in AdapterRegistry(bundled=False).available()})
+        # The compatibility alias is the very same module as the plugin backend.
+        from chamber_adapter_votsch import backend
+
+        from chamber_web.adapters import votsch
+        self.assertIs(votsch, backend)
+
+    def test_broken_bundled_plugin_is_isolated(self):
+        with patch.dict("chamber_web.adapters.registry.BUNDLED_PLUGINS",
+                        {"ghost": ("ghost", "chamber_adapter_ghost.adapter", "adapter_spec")}):
+            registry = AdapterRegistry()
+        unavailable = {u.name: u.error for u in registry.unavailable()}
+        self.assertIn("ModuleNotFoundError", unavailable["ghost"])
+        self.assertTrue(registry.get("simulator"))
+
+    def test_allow_listing_a_bundled_plugin_does_not_duplicate_it(self):
+        registry = AdapterRegistry()
+        registry.load_plugins("votsch", entry_points=[
+            _Point("votsch", lambda: (_ for _ in ()).throw(AssertionError("loaded twice")))])
+        self.assertEqual(registry.unavailable(), ())
+        self.assertEqual(registry.get("votsch").source, "bundled plugin")
+
     def test_plugins_load_only_when_allow_listed_and_failures_are_isolated(self):
         good = AdapterSpec("acme", "ACME simulator", False,
                            lambda ctx: FakeBackend(ctx.config.chamber_id))
@@ -105,7 +132,8 @@ class AdapterRegistryTests(unittest.TestCase):
     def test_no_allow_list_loads_nothing(self):
         registry = AdapterRegistry()
         registry.load_plugins("", entry_points=[_Point("acme", lambda: None)])
-        self.assertEqual(len(registry.available()), len(BUILT_IN_ADAPTERS))
+        self.assertEqual(len(registry.available()),
+                         len(BUILT_IN_ADAPTERS) + len(BUNDLED_PLUGINS))
 
     def test_contract_violations_are_refused(self):
         class Incomplete:
@@ -132,6 +160,50 @@ class AdapterRegistryTests(unittest.TestCase):
                                       lambda ctx: 1 / 0))
         with self.assertRaisesRegex(ChamberSafetyError, "ZeroDivisionError"):
             registry.create("crash", AdapterContext(ChamberConfig("c1", "crash")))
+
+
+class AdapterDiscoveryTests(unittest.TestCase):
+    """Discovery is a per-adapter hook, not a hard-coded manufacturer import."""
+
+    def test_discovery_is_tagged_with_the_adapter_key_and_failures_are_isolated(self):
+        registry = AdapterRegistry(specs=(), bundled=False)
+        registry.register(AdapterSpec(
+            "acme", "ACME", True, lambda ctx: None,
+            discover=lambda network: [_Device("10.0.0.5", "A1")]))
+        registry.register(AdapterSpec(
+            "flaky", "Flaky", True, lambda ctx: None,
+            discover=lambda network: (_ for _ in ()).throw(RuntimeError("down"))))
+        found = registry.discover("10.0.0.0/24")
+        self.assertEqual([(d.adapter_key, d.address, d.serial_number) for d in found],
+                         [("acme", "10.0.0.5", "A1")])
+
+    def test_all_failures_raise_and_no_offer_is_explicit(self):
+        registry = AdapterRegistry(specs=(), bundled=False)
+        with self.assertRaisesRegex(RuntimeError, "No installed chamber driver"):
+            registry.discover(None)
+        registry.register(AdapterSpec(
+            "flaky", "Flaky", True, lambda ctx: None,
+            discover=lambda network: (_ for _ in ()).throw(RuntimeError("down"))))
+        with self.assertRaisesRegex(RuntimeError, "down"):
+            registry.discover(None)
+
+    def test_simulators_cannot_offer_discovery_and_plugins_keep_their_hook(self):
+        with self.assertRaisesRegex(ChamberSafetyError, "Only hardware adapters"):
+            AdapterSpec("sim", "Sim", False, lambda ctx: None, discover=lambda n: [])
+
+        def hook(network):
+            return [_Device("10.0.0.9", "P1")]
+
+        spec = AdapterSpec("acme", "ACME", True, lambda ctx: None, discover=hook)
+        registry = AdapterRegistry(specs=(), bundled=False)
+        registry.load_plugins("acme", entry_points=[_Point("acme", lambda: spec)])
+        self.assertIs(registry.get("acme").discover, hook)
+        self.assertEqual(registry.get("acme").source, "plugin:acme")
+
+
+class _Device:
+    def __init__(self, address, serial_number):
+        self.address, self.serial_number = address, serial_number
 
 
 class CatalogueTests(unittest.TestCase):
@@ -267,6 +339,19 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(slot.online)
         self.assertIn("does not match", slot.error)
         self.assertTrue(registry.has("demo-chamber"))
+
+    def test_plugin_hardware_chamber_is_controllable_only_with_its_own_backend_id(self):
+        from chamber_web.domain.chamber import ChamberIdentity
+        registry = self.registry()
+        self.add(registry, physical_settings())
+        manual = registry.get("hw-1").manual
+        own = ChamberIdentity("hw-1", "fakehw", "TestCo", "HW-1", "SN1", False)
+        self.assertTrue(manual._controllable(own))
+        # Same serial reported by a different driver id is not this chamber.
+        spoof = ChamberIdentity("hw-1", "votsch", "TestCo", "HW-1", "SN1", False)
+        self.assertFalse(manual._controllable(spoof))
+        wrong_serial = ChamberIdentity("hw-1", "fakehw", "TestCo", "HW-1", "SN2", False)
+        self.assertFalse(manual._controllable(wrong_serial))
 
     def test_wrong_password_is_denied(self):
         registry = self.registry()

@@ -249,7 +249,8 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
             "autocomplete=current-password").classes("w-full")
 
         def fill_discovered(device) -> None:
-            adapter.value = "votsch"
+            # The discovering driver, not a hard-coded manufacturer.
+            adapter.value = getattr(device, "adapter_key", None) or adapter.value
             update_visibility()
             address.value = device.address
             serial.value = device.serial_number

@@ -19,7 +19,6 @@ configure_nicegui_storage()
 
 from nicegui import app, ui  # noqa: E402
 
-from .adapters.votsch import discover_votsch_chambers
 from .domain.chamber import ChamberSafetyError
 from .hil.lab_mode import LabMode
 from .hil.supervised_profile import SupervisedProfileRuntime
@@ -227,7 +226,7 @@ register_pages(
     history_reader=RunStoreReader(_run_journal_store),
     event_reader=RunStoreReader(_run_journal_store),
     run_exporter=RunExportService(_run_journal_store, get_security),
-    discovery_provider=lambda network: discover_votsch_chambers(network),
+    discovery_provider=lambda network: chamber_registry().adapters.discover(network),
 )
 def _editor_for(chamber_id: str):
     from .pages.profiles import get_profile_editor_service
@@ -237,7 +236,7 @@ def _editor_for(chamber_id: str):
 register_chambers_page(registry_provider=chamber_registry, selected_id=selected_chamber_id,
                        select=select_chamber, dashboard_provider=get_dashboard_service,
                        groups_provider=group_runs, editor_provider=_editor_for,
-                       discovery_provider=lambda network: discover_votsch_chambers(network))
+                       discovery_provider=lambda network: chamber_registry().adapters.discover(network))
 install_header_extension(
     lambda: render_chamber_selector(chamber_registry, selected_chamber_id, select_chamber))
 
@@ -384,7 +383,7 @@ def dashboard() -> None:
                             "● SIMULATION · UNKNOWN" if _rt.hil is None else "● PHYSICAL HIL · UNKNOWN"
                         ).classes("demo-status")
                         backend_id_label = ui.label(
-                            f"Backend: {'fake' if _rt.hil is None else 'votsch'} · {service.chamber_id}"
+                            f"Backend: {_rt.config.backend_id} · {service.chamber_id}"
                         ).classes("text-xs text-grey-4")
                         clock_label = ui.label("").classes("text-xs text-grey-4")
                     ui.button("Sign out", icon="logout", on_click=logout).props("flat dense")
@@ -579,6 +578,7 @@ def dashboard() -> None:
         chamber_details = project_chamber_identity(
             view, configured_address=_rt.hil.address if _rt.hil is not None else None,
             expected_serial=_rt.hil.expected_serial if _rt.hil is not None else None,
+            physical_backend_id=_rt.config.backend_id,
         )
         chamber_name_label.set_text(chamber_details.chamber)
         chamber_ip_label.set_text(chamber_details.ip_address)

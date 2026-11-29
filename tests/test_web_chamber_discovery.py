@@ -44,7 +44,9 @@ async def _admin(create_user, monkeypatch, tmp_path, discovery=None, store=None,
     monkeypatch.setattr(application._manual_service, "_security", store)
     monkeypatch.setattr(application._manual_service._authorized, "_security", store)
     if discovery is not None:
-        monkeypatch.setattr(application, "discover_votsch_chambers", discovery)
+        # Discovery now runs through the adapter registry's votsch hook.
+        from chamber_web.adapters import votsch as votsch_adapter
+        monkeypatch.setattr(votsch_adapter, "discover_votsch_chambers", discovery)
     monkeypatch.setenv("CHAMBER_SECURITY_DIR", str(tmp_path / "storage"))
     user = create_user()
     await user.open("/login")
