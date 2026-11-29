@@ -79,18 +79,24 @@ def hil_authorization_from_env(env: Mapping[str, str]) -> HilAuthorization | Non
 
 
 def check_hil_deployment(hil: HilAuthorization | None, policy, env: Mapping[str, str]) -> None:
-    """Loopback by default; LAN only behind an explicit, narrow opt-in.
+    """Physical chambers over LAN are allowed by default, within narrow limits.
 
     LAN mode already enforces TLS, an exact https origin, a private client
-    allow-list and G08 login. Physical HIL over LAN additionally requires
-    CHAMBER_HIL_ALLOW_LAN=1, a specific bind address and client networks no
-    broader than /24 (IPv4) or /64 (IPv6).
+    allow-list and G08 login. Physical HIL over LAN additionally requires a
+    specific bind address and client networks no broader than /24 (IPv4) or
+    /64 (IPv6). CHAMBER_HIL_ALLOW_LAN defaults to 1 (allowed); set it to 0 to
+    refuse physical chambers on a LAN server. Any other value fails closed.
     """
     if hil is None or not policy.is_lan:
         return
-    if env.get("CHAMBER_HIL_ALLOW_LAN", "").strip() != "1":
+    allow = env.get("CHAMBER_HIL_ALLOW_LAN", "").strip() or "1"
+    if allow == "0":
         raise ChamberSafetyError(
-            "Supervised physical HIL over LAN requires CHAMBER_HIL_ALLOW_LAN=1")
+            "Physical chambers over LAN are turned off on this server "
+            "(CHAMBER_HIL_ALLOW_LAN=0). An administrator can allow them under "
+            "Admin > Physical chambers over LAN.")
+    if allow != "1":
+        raise ChamberSafetyError("CHAMBER_HIL_ALLOW_LAN must be 0 or 1")
     if ipaddress.ip_address(policy.bind_host).is_unspecified:
         raise ChamberSafetyError("Physical HIL over LAN requires a specific CHAMBER_BIND_HOST")
     if policy.certfile is None or policy.keyfile is None:

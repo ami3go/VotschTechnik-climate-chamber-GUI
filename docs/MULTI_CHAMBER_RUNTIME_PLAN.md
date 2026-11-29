@@ -62,7 +62,7 @@ Single-chamber bottlenecks removed by this plan:
 - Every chamber keeps its own G04 STOP fencing, lease, identity/serial pin and envelope. STOP and
   faults apply only to that chamber; there is no all-chambers STOP and no automatic failover.
 - Adding a physical chamber at runtime applies exactly the launch-time rules (private IPv4, serial,
-  envelope, person-present or lab/operational acknowledgement, LAN opt-in `CHAMBER_HIL_ALLOW_LAN`,
+  envelope, person-present or lab/operational acknowledgement, LAN switch `CHAMBER_HIL_ALLOW_LAN` (default 1; 0 refuses),
   operational mode not over plain-HTTP lab networks). It is an ADMIN action with password
   re-authentication and an audit record. **Policy change:** previously physical chambers could only be
   selected at server start; review explicitly.
