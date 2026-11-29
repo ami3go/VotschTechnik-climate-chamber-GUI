@@ -33,6 +33,9 @@ from chamber_web.hil.chamber_settings import (
     _HIL_ENV_KEYS, ChamberSettings, effective_hil_environment, settings_path,
 )
 from chamber_web.composition.chamber_runtime import ChamberRuntime, chamber_environment
+from chamber_web.hil.lan_setting import (
+    ENV_ALLOW_LAN, effective_allow_lan, env_locked_off, lan_setting_path, save_allow_lan,
+)
 from chamber_web.services.ownership import max_chambers_per_process
 
 DEFAULT_SIMULATOR_ID = "demo-chamber"
@@ -62,7 +65,8 @@ class ChamberRegistry:
                  adapters: AdapterRegistry | None = None,
                  catalogue: Path | None = None, legacy_settings: Path | None = None,
                  runtime_options: dict | None = None,
-                 security_provider: Callable | None = None):
+                 security_provider: Callable | None = None,
+                 lan_setting: Path | None = None):
         self._security = security
         self._security_provider = security_provider or (lambda: self._security)
         self._policy = deployment_policy
@@ -70,6 +74,9 @@ class ChamberRegistry:
         self._adapters = adapters or default_adapter_registry()
         self._catalogue_path = catalogue
         self._legacy_path = legacy_settings
+        # Kept next to the chamber catalogue (both live in the security directory).
+        self._lan_setting_path = lan_setting or (
+            catalogue.parent / "server_settings.json" if catalogue else None)
         self._options = dict(runtime_options or {})
         self._lock = threading.RLock()
         self._mutation = asyncio.Lock()
@@ -80,9 +87,12 @@ class ChamberRegistry:
 
     # --- construction --------------------------------------------------------
     def _build(self, slot: ChamberSlot, env: Mapping[str, str], *, connect: bool) -> ChamberRuntime:
+        # The LAN switch is read at every build so an Admin change applies to
+        # the next add/reconnect without a server restart.
+        process_env = {**self._process_env, ENV_ALLOW_LAN: self._allow_lan_value()}
         return ChamberRuntime.build(
             adapter_key=slot.adapter_key, chamber_id=slot.chamber_id, env=env,
-            process_env=self._process_env, security=self._security_provider(),
+            process_env=process_env, security=self._security_provider(),
             deployment_policy=self._policy, label=slot.label, source=slot.source,
             removable=slot.removable, adapters=self._adapters, connect=connect,
             **self._options)
@@ -241,6 +251,41 @@ class ChamberRegistry:
                     await slot.runtime.close()
                 except Exception:
                     pass  # best effort; each controller keeps its fenced lease
+
+    # --- LAN switch for physical chambers ----------------------------------------
+    def _allow_lan_value(self) -> str:
+        return effective_allow_lan(self._process_env, self._lan_setting_path or lan_setting_path())
+
+    @property
+    def lan_allowed(self) -> bool:
+        return self._allow_lan_value() == "1"
+
+    @property
+    def lan_locked(self) -> bool:
+        """True when the server was started with CHAMBER_HIL_ALLOW_LAN=0."""
+        return env_locked_off(self._process_env)
+
+    @property
+    def lan_relevant(self) -> bool:
+        return bool(getattr(self._policy, "is_lan", False))
+
+    async def set_allow_lan(self, session, csrf, password: str, allow: bool) -> None:
+        """ADMIN: allow/refuse physical chambers over LAN. Applies to the next
+        add or reconnect; already-connected chambers are not disconnected."""
+        admin = self._admin(session, csrf, password)
+        async with self._mutation:
+            try:
+                if self.lan_locked and allow:
+                    raise ChamberSafetyError(
+                        "Locked off by the server start setting CHAMBER_HIL_ALLOW_LAN=0")
+                await asyncio.to_thread(
+                    save_allow_lan, bool(allow), admin.username,
+                    self._lan_setting_path or lan_setting_path())
+            except Exception as exc:
+                self._audit(admin, "server.allow_lan", "DENIED", detail=str(exc))
+                raise
+            self._audit(admin, "server.allow_lan", "SUCCESS",
+                        detail="allowed" if allow else "refused")
 
     # --- administration -----------------------------------------------------------
     def _persist(self) -> None:

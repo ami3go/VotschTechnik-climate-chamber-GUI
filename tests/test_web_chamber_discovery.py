@@ -225,3 +225,23 @@ async def test_invalid_physical_chamber_is_refused_without_connecting(
     await user.should_see("Add refused", retries=50)
     assert calls == []
     assert not (tmp_path / "storage" / "chambers.json").exists()
+
+
+async def test_admin_lan_switch_applies_without_restart(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    from nicegui import ui
+
+    application, user = await _admin(create_user, monkeypatch, tmp_path)
+    registry = application.chamber_registry()
+    await user.open("/admin")
+    await user.should_see("Physical chambers over LAN", retries=30)
+    await user.should_see("Current: ALLOWED")
+    switch = user.find(kind=ui.switch, content="Allow physical chambers over LAN")
+    switch.click()
+    user.find("Administrator password to save LAN setting").type("admin")
+    user.find("Save LAN setting").click()
+    await user.should_see("Current: REFUSED", retries=30)
+    assert registry.lan_allowed is False
+    saved = json.loads((tmp_path / "storage" / "server_settings.json").read_text(
+        encoding="utf-8"))
+    assert saved["allow_lan"] is False and saved["saved_by"] == "admin"

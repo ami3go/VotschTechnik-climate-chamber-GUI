@@ -170,14 +170,19 @@ class HilDeploymentTests(unittest.TestCase):
         check_hil_deployment(hil, self.policy(is_lan=False), {})
         check_hil_deployment(None, self.policy(), {})
 
-    def test_lan_requires_explicit_opt_in(self):
+    def test_lan_allowed_by_default_and_disabled_only_by_zero(self):
         from chamber_web.hil.physical import check_hil_deployment
 
         hil = hil_authorization_from_env(_env())
-        for value in ("", "0", "yes", "true"):
+        check_hil_deployment(hil, self.policy(), {})
+        for value in ("", " ", "1"):
+            with self.subTest(value):
+                check_hil_deployment(hil, self.policy(), {"CHAMBER_HIL_ALLOW_LAN": value})
+        with self.assertRaisesRegex(ChamberSafetyError, "CHAMBER_HIL_ALLOW_LAN=0"):
+            check_hil_deployment(hil, self.policy(), {"CHAMBER_HIL_ALLOW_LAN": "0"})
+        for value in ("yes", "true", "2"):
             with self.subTest(value), self.assertRaises(ChamberSafetyError):
                 check_hil_deployment(hil, self.policy(), {"CHAMBER_HIL_ALLOW_LAN": value})
-        check_hil_deployment(hil, self.policy(), {"CHAMBER_HIL_ALLOW_LAN": "1"})
 
     def test_lan_hil_rejects_wildcard_bind_missing_tls_and_broad_networks(self):
         import ipaddress
@@ -185,7 +190,7 @@ class HilDeploymentTests(unittest.TestCase):
         from chamber_web.hil.physical import check_hil_deployment
 
         hil = hil_authorization_from_env(_env())
-        opt_in = {"CHAMBER_HIL_ALLOW_LAN": "1"}
+        opt_in = {}  # LAN is allowed by default; the other limits still apply
         bad = {
             "wildcard bind": self.policy(bind_host="0.0.0.0"),
             "no tls": self.policy(certfile=None),
