@@ -1,6 +1,6 @@
 # Plugins tab — plan
 
-Status: groundwork and Step 1 done; Phases 1–3 planned (2026-11-29). Builds on the MC-01 adapter registry
+Status: groundwork, Step 1, Phase 1, the library plugin and the update check done; Phases 2–3 planned (2026-11-29). Builds on the MC-01 adapter registry
 (`chamber_web/adapters/registry.py`, `docs/CHAMBER_DRIVER_ADAPTERS.md`).
 
 ## Goal
@@ -28,25 +28,61 @@ names a module, and a broken plugin affects only the chambers that use it.
   permit binds the Vötsch driver commit, and changing that needs its own
   admission work and tests (see AGENTS.md).
 
-## Phase 1 — read-only tab (software only, low risk)
+## Phase 1 — read-only tab (done on this branch)
 
-- Add a nav item `("extension", "Plugins", "/plugins")` in `ui_pages.NAV_ITEMS`
-  that only ADMIN can see. Move `_render_adapters` out of
-  `pages/chambers.py` into a new `pages/plugins.py`. The Chambers page keeps
-  a link to it.
+- `/plugins` (`chamber_web/pages/plugins.py`) is in the nav for ADMIN only;
+  other roles are redirected to the dashboard. The Chambers page keeps a
+  short driver summary with a **Manage plugins** button.
 - One card per adapter:
-  - key, label, kind (hardware/simulation) and source (built-in/plugin)
-  - distribution name, version and **VCS commit**, read through
-    `importlib.metadata` (`EntryPoint.dist`, `direct_url.json`). Store these
-    on the spec as new optional fields `package`, `version` and `commit`.
-  - status: loaded, or unavailable with the error
+  - key, label, kind, source (`built-in` / `bundled plugin` / `installed
+    plugin` / `plugin:<name>`)
+  - package, version and VCS commit
+  - the vendor driver's version and commit (`AdapterSpec.driver_distribution`)
+  - status: loaded / unavailable with the error / installed, disabled
   - whether it offers discovery
-  - which chambers use it, and whether they are online
-- Show the allow-list and where it came from (`CHAMBER_ADAPTER_PLUGINS`).
-- Show entry points that are installed but not allow-listed as
-  "installed, disabled". Their metadata is read **without importing** them.
-- Tests: registry metadata capture (fake `EntryPoint`), the page renders for
-  ADMIN, and OPERATOR/VIEWER are denied.
+  - which chambers use it, online or offline
+- Package metadata comes from **installed metadata** (`importlib.metadata`,
+  PEP 610 `direct_url.json`), never from what the plugin claims.
+  Installed-but-disabled entry points are listed without being imported.
+- The page shows the `CHAMBER_ADAPTER_PLUGINS` allow-list. It refreshes
+  every 5 s and has no controls.
+- Tests: `tests/test_plugins_page.py` and the two `plugins` tests in
+  `tests/test_multi_chamber_ui.py`.
+
+## Automotive standards library as a plugin (done on this branch)
+
+- The library moved from `chamber_web/services/automotive_*.py` and
+  `chamber_web/assets/*.csv` to the package `chamber-library-automotive` in
+  `plugins/automotive_standards/` (`templates.py`, `parametric.py`,
+  `partial.py`, `data/`). Its entry point is `automotive` in the group
+  `chamber_web.profile_libraries`.
+- `chamber_web/libraries/registry.py` loads it as a bundled plugin. Third-party
+  libraries need `CHAMBER_LIBRARY_PLUGINS`. The contract is
+  `ProfileLibrarySpec`, API version 1; a mismatched version is refused.
+- **The host checks every draft a library returns.** A draft must carry the
+  unapproved-template marker, so it runs only after an operator saves it as
+  a new profile. A draft without the marker is refused (`LibraryError`).
+- If the library fails to load, the Profiles page still works. The automotive
+  branch of the tree shows "unavailable (see Plugins)".
+- The old module paths are aliases of the plugin modules. A test enforces
+  that GUI code imports plugin packages only through those aliases.
+- The W02 freeze adds the package, its hidden imports and its CSV data.
+  **The Windows build has not been run.**
+
+## Check for updates (done on this branch)
+
+- The **Check for updates** button on the Plugins tab compares every loaded
+  plugin's version with `plugins/index.json` on GitHub `main`. It also shows
+  the Vötsch driver's installed commit, the reviewed pin in
+  `requirements-hardware.txt`, and the latest upstream commit.
+- `CHAMBER_PLUGIN_UPDATE_INDEX` can point to another `https://` index or a
+  local file (offline labs: nothing leaves the machine), or be set to `off`.
+- The check only reads: HTTPS only, 5 s timeout, 64 KiB cap, a generic user
+  agent and no site data. The index is validated strictly, and each check is
+  audited (`plugin.update_check`). It never installs anything.
+- A test fails if a plugin's `__version__` is bumped without updating
+  `plugins/index.json`. Until this branch is merged, the GitHub index returns
+  HTTP 404, and the page reports that.
 
 ## Phase 2 — enable / disable (software only)
 

@@ -156,3 +156,64 @@ async def test_remove_dialog_survives_the_periodic_tile_refresh(
     user.find("Confirm").click()
     await user.should_see("Chamber sim-2 removed", retries=50)
     assert not registry.has("sim-2")
+
+
+async def test_admin_sees_the_plugins_page(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    _application, user = await _login_admin(create_user, monkeypatch, tmp_path)
+    await user.open("/chambers")
+    await user.should_see("Manage plugins", retries=30)
+    await user.open("/plugins")
+    await user.should_see("Chamber drivers", retries=30)
+    await user.should_see("Vötsch climate chamber (TCP/IP)", retries=30)
+    await user.should_see("chamber-adapter-votsch", retries=30)
+
+
+async def test_viewer_cannot_open_the_plugins_page(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    from chamber_web import main as application
+    from chamber_web.security import nicegui as security_ui
+    from chamber_web.security.auth import Role, SecurityStore
+
+    store = SecurityStore(tmp_path / "security")
+    store.bootstrap_admin("site_admin", "StrongAdminPassword#1")
+    admin = store.login("site_admin", "StrongAdminPassword#1")
+    store.create_user(admin.session, admin.csrf, "viewer_user", "ViewerPassword#12",
+                      Role.VIEWER)
+    monkeypatch.setattr(security_ui, "_store", store)
+    monkeypatch.setattr(application._manual_service, "_security", store)
+    monkeypatch.setattr(application._manual_service._authorized, "_security", store)
+    user = create_user()
+    await user.open("/login")
+    user.find("Username").type("viewer_user")
+    user.find("Password").type("ViewerPassword#12")
+    user.find("Sign in").click()
+    await user.should_see("Signed in: viewer_user (VIEWER)", retries=30)
+    await user.open("/chambers")
+    await user.should_not_see("Manage plugins")
+    await user.open("/plugins")
+    # Redirected to the dashboard instead of the admin-only page.
+    await user.should_see("Backend: fake", retries=50)
+    await user.should_not_see("Check for updates")
+
+
+async def test_admin_checks_for_plugin_updates_from_a_local_index(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    import json
+
+    from chamber_web import plugin_updates
+    index = tmp_path / "index.json"
+    index.write_text(json.dumps({"schema": 1, "plugins": {
+        "votsch": {"version": "9.0.0", "notes": "test release"},
+        "automotive": {"version": "1.0.0"}}}))
+    # A local index keeps the check offline (no upstream request).
+    monkeypatch.setenv(plugin_updates.UPDATE_INDEX_ENV, str(index))
+    _application, user = await _login_admin(create_user, monkeypatch, tmp_path)
+    await user.open("/plugins")
+    await user.should_see("Profile libraries", retries=30)
+    await user.should_see("Automotive temperature standards", retries=30)
+    user.find(marker="check-updates").click()
+    await user.should_see("1 update available", retries=50)
+    await user.should_see("votsch (driver adapter) 1.0.0 → 9.0.0: update available",
+                          retries=30)
+    await user.should_see("automotive (profile library) 1.0.0: up to date", retries=30)

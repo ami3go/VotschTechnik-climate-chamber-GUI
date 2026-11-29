@@ -133,13 +133,11 @@ class WebViewsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shown.identity_status, "Live identity verified")
 
     def test_dashboard_identity_follows_the_configured_driver(self):
-        from datetime import UTC
-
         from chamber_web.domain.chamber import ChamberIdentity
         from chamber_web.services.dashboard import DashboardView
         identity = ChamberIdentity("lab-1", "acme", "ACME", "TC-200", "ABC123", False)
         view = DashboardView("lab-1", identity=identity, quality=ReadingQuality.GOOD,
-                             sampled_at_utc=datetime.now(UTC))
+                             sampled_at_utc=datetime.now(timezone.utc))
         verified = project_chamber_identity(
             view, configured_address="192.168.10.20", expected_serial="ABC123",
             physical_backend_id="acme")

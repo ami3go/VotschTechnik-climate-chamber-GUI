@@ -4,14 +4,12 @@ from __future__ import annotations
 import math
 import os
 import importlib
-import importlib.util
 import re
-import sys
 import threading
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
+from chamber_web import plugin_support
 from chamber_web.domain.chamber import ChamberSafetyError
 from chamber_web.domain.config import ChamberConfig
 
@@ -101,6 +99,13 @@ class AdapterSpec:
     # Each device must expose ``address`` and ``serial_number``. Never connects
     # a controller; only hardware adapters may offer it.
     discover: Callable[[str | None], Any] | None = None
+    # Distribution name of the vendor driver the adapter wraps (metadata only;
+    # never imported by the host). Shown on the Plugins page.
+    driver_distribution: str = ""
+    # Set by the HOST from installed metadata, never trusted from the plugin.
+    package: str = ""
+    version: str = ""
+    commit: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.key, str) or not _KEY.fullmatch(self.key):
@@ -111,6 +116,9 @@ class AdapterSpec:
             raise ChamberSafetyError("Adapter spec is malformed")
         if self.discover is not None and (not self.physical or not callable(self.discover)):
             raise ChamberSafetyError("Only hardware adapters may offer callable discovery")
+        for field in (self.driver_distribution, self.package, self.version, self.commit):
+            if not isinstance(field, str) or len(field) > 128:
+                raise ChamberSafetyError("Adapter metadata must be short text")
 
 
 class DiscoveredChamber:
@@ -154,21 +162,14 @@ BUILT_IN_ADAPTERS = (
 BUNDLED_PLUGINS = {
     "votsch": ("votsch", "chamber_adapter_votsch.adapter", "adapter_spec"),
 }
-BUNDLED_PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "plugins"
-_bundled_paths_lock = threading.Lock()
+# Distribution names of bundled plugins, for reading an installed update's metadata.
+BUNDLED_DISTRIBUTIONS = {"votsch": "chamber-adapter-votsch"}
+BUNDLED_PLUGIN_ROOT = plugin_support.BUNDLED_PLUGIN_ROOT
 
 
 def ensure_bundled_plugin_paths() -> None:
-    """Make in-repo plugin packages importable (no-op when frozen or missing).
-
-    Only fixed folders listed in ``BUNDLED_PLUGINS`` are added; nothing here
-    is derived from user input.
-    """
-    with _bundled_paths_lock:
-        for folder, _module, _attr in BUNDLED_PLUGINS.values():
-            path = BUNDLED_PLUGIN_ROOT / folder
-            if path.is_dir() and str(path) not in sys.path:
-                sys.path.append(str(path))
+    """Make in-repo adapter plugin packages importable (no-op when frozen or missing)."""
+    plugin_support.ensure_bundled_paths(v[0] for v in BUNDLED_PLUGINS.values())
 
 
 # Chamber settings use the adapter key; controller configs keep their
@@ -180,7 +181,27 @@ def backend_id_for(adapter_key: str) -> str:
     return BACKEND_ID_FOR_ADAPTER.get(adapter_key, adapter_key)
 
 
+# Shared plugin plumbing; re-exported for existing callers.
+PackageInfo = plugin_support.PackageInfo
+InstalledEntryPoint = plugin_support.InstalledEntryPoint
+distribution_info = plugin_support.distribution_info
+_dist_info = plugin_support.dist_info
+
+
+def installed_entry_points(entry_points=None) -> tuple[InstalledEntryPoint, ...]:
+    """Every installed adapter entry point; nothing is imported."""
+    return plugin_support.installed_entry_points(PLUGIN_GROUP, entry_points)
+
+
+def plugin_allowlist() -> tuple[str, ...]:
+    return plugin_support.allowlist_from(os.environ.get(PLUGIN_ALLOWLIST_ENV, ""))
+
+
 class AdapterRegistry:
+    # Exposed so pages can describe plugins without importing this module.
+    plugin_group = PLUGIN_GROUP
+    allowlist_env = PLUGIN_ALLOWLIST_ENV
+
     def __init__(self, specs: tuple[AdapterSpec, ...] = BUILT_IN_ADAPTERS, *,
                  bundled: bool = True):
         self._lock = threading.Lock()
@@ -250,7 +271,10 @@ class AdapterRegistry:
             def load(module_name=module_name, attr=attr):
                 return getattr(importlib.import_module(module_name), attr)
 
-            self._load_point(name, load, self._bundled_source(module_name))
+            source = self._bundled_source(module_name)
+            self._load_point(name, load, source,
+                             info=lambda name=name, module_name=module_name, source=source:
+                             self._bundled_info(name, module_name, source))
 
     def _registered_names(self) -> set[str]:
         with self._lock:
@@ -258,18 +282,15 @@ class AdapterRegistry:
 
     @staticmethod
     def _bundled_source(module_name: str) -> str:
-        """Which copy loaded: the in-repo one, or one installed as an update."""
-        package = module_name.split(".", 1)[0]
-        try:
-            spec = importlib.util.find_spec(package)
-        except (ImportError, ValueError):
-            return "bundled plugin"
-        origin = Path(spec.origin).resolve() if spec and spec.origin else None
-        if origin is None or BUNDLED_PLUGIN_ROOT in origin.parents:
-            return "bundled plugin"
-        return "installed plugin"
+        return plugin_support.bundled_source(module_name)
 
-    def _load_point(self, name: str, loader: Callable[[], Any], source: str) -> None:
+    @staticmethod
+    def _bundled_info(name: str, module_name: str, source: str) -> PackageInfo:
+        return plugin_support.bundled_info(BUNDLED_DISTRIBUTIONS.get(name, ""),
+                                           module_name, source)
+
+    def _load_point(self, name: str, loader: Callable[[], Any], source: str, *,
+                    info: Callable[[], PackageInfo] = PackageInfo) -> None:
         try:
             loaded = loader()
             specs = loaded() if callable(loaded) and not isinstance(loaded, AdapterSpec) else loaded
@@ -278,10 +299,10 @@ class AdapterRegistry:
             specs = tuple(specs)
             if not specs or not all(isinstance(s, AdapterSpec) for s in specs):
                 raise ChamberSafetyError("entry point must return AdapterSpec(s)")
+            package = info()
             for spec in specs:
-                self.register(AdapterSpec(spec.key, spec.label, spec.physical,
-                                          spec.factory, source, spec.description,
-                                          spec.discover))
+                self.register(replace(spec, source=source, package=package.package,
+                                      version=package.version, commit=package.commit))
         except Exception as exc:  # isolate any plugin failure
             with self._lock:
                 self._unavailable.append(UnavailableAdapter(
@@ -304,7 +325,8 @@ class AdapterRegistry:
             if point.name in BUNDLED_PLUGINS and point.name in self._registered_names():
                 # The bundled loader already imported the newest copy on sys.path.
                 continue
-            self._load_point(point.name, point.load, f"plugin:{point.name}")
+            self._load_point(point.name, point.load, f"plugin:{point.name}",
+                             info=lambda point=point: _dist_info(getattr(point, "dist", None)))
         for name in sorted(allowed - found):
             with self._lock:
                 self._unavailable.append(UnavailableAdapter(

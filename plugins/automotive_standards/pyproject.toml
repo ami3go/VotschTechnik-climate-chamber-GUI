@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chamber-library-automotive"
+dynamic = ["version"]
+description = "Automotive temperature test standards library plugin for the chamber GUI"
+requires-python = ">=3.10"
+# The host GUI (chamber_web) provides the library API (LIBRARY_API_VERSION 1).
+dependencies = []
+
+[project.entry-points."chamber_web.profile_libraries"]
+automotive = "chamber_library_automotive.library:library_spec"
+
+[tool.setuptools]
+packages = ["chamber_library_automotive"]
+
+[tool.setuptools.package-data]
+chamber_library_automotive = ["data/*.csv"]
+
+[tool.setuptools.dynamic]
+version = {attr = "chamber_library_automotive.__version__"}

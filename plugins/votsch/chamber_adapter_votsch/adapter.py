@@ -22,4 +22,4 @@ def adapter_spec() -> AdapterSpec:
     return AdapterSpec(
         "votsch", "Vötsch climate chamber (TCP/IP)", True, _factory,
         description="External VotschTechnik-climate-chamber-Python driver",
-        discover=_discover)
+        discover=_discover, driver_distribution="VotschTechnikClimateChamber")

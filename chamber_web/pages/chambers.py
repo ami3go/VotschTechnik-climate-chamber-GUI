@@ -206,7 +206,7 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
             if groups_provider is not None and editor_provider is not None:
                 _render_group_runs(registry, groups_provider(), editor_provider,
                                    selected_id, actor, guarded)
-            _render_adapters(registry)
+            _render_adapters(registry, is_admin=is_admin)
 
 
 def _render_add_form(registry, admin_tokens, guarded, render_tiles,
@@ -315,21 +315,22 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
         ui.button("Add chamber", icon="add", on_click=add).props("unelevated no-caps")
 
 
-def _render_adapters(registry) -> None:
+def _render_adapters(registry, *, is_admin: bool = False) -> None:
+    """Short driver summary; details live on the admin Plugins page."""
     with ui.column().classes("panel gap-1 w-full"):
         ui.label("Installed chamber drivers").classes("panel-heading")
         for spec in registry.adapters.available():
             kind = "hardware" if spec.physical else "simulation"
-            ui.label(f"{spec.label} — key {spec.key}, {kind}, {spec.source}").classes("text-sm")
+            version = f" {spec.version}" if spec.version else ""
+            ui.label(f"{spec.label} — key {spec.key}, {kind}, {spec.source}{version}").classes(
+                "text-sm")
         for missing in registry.adapters.unavailable():
             ui.label(f"Unavailable: {missing.name} ({missing.source}) — {missing.error}").classes(
                 "text-sm text-orange-9")
-        ui.label("Additional drivers are Python packages installed on the server that "
-                 "expose a 'chamber_web.adapters' entry point, enabled by listing their "
-                 "names in CHAMBER_ADAPTER_PLUGINS. A driver that fails to load or "
-                 "misbehaves affects only the chambers that use it.").classes(
-                     "text-xs text-grey-7")
-
+        if is_admin:
+            ui.button("Manage plugins", icon="extension",
+                      on_click=lambda: ui.navigate.to("/plugins")).props(
+                          "outline no-caps dense")
 
 def _render_discovery(discover_chambers, on_select, address_getter):
     """Read-only Vötsch/Weiss network auto-detect (moved from the Settings page).

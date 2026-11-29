@@ -23,6 +23,8 @@ from .domain.chamber import ChamberSafetyError
 from .hil.lab_mode import LabMode
 from .hil.supervised_profile import SupervisedProfileRuntime
 from .pages.chambers import register_chambers_page, render_chamber_selector
+from .libraries.registry import default_library_registry
+from .pages.plugins import register_plugins_page
 from .composition.chamber_registry import ChamberRegistry
 from .composition.chamber_runtime import ChamberRuntime
 from .composition.group_runs import GroupRunService
@@ -198,6 +200,8 @@ def _server_navigation_context() -> NavigationContext:
     # authorized to control a chamber. Viewers do not see or enter this page.
     if actor is not None and actor.role in (Role.ADMIN, Role.OPERATOR):
         routes.add("/admin")
+    if actor is not None and actor.role is Role.ADMIN:
+        routes.add("/plugins")
     return NavigationContext(
         authenticated=actor is not None,
         role=actor.role.value if actor else None,
@@ -237,6 +241,9 @@ register_chambers_page(registry_provider=chamber_registry, selected_id=selected_
                        select=select_chamber, dashboard_provider=get_dashboard_service,
                        groups_provider=group_runs, editor_provider=_editor_for,
                        discovery_provider=lambda network: chamber_registry().adapters.discover(network))
+register_plugins_page(registry_provider=chamber_registry,
+                      dashboard_provider=get_dashboard_service,
+                      library_provider=default_library_registry)
 install_header_extension(
     lambda: render_chamber_selector(chamber_registry, selected_chamber_id, select_chamber))
 

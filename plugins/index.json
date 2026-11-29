@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "plugins": {
+    "votsch": {
+      "kind": "driver adapter",
+      "package": "chamber-adapter-votsch",
+      "version": "1.0.0",
+      "notes": "Vötsch climate chamber adapter. Hardware: H01 requalification after any update."
+    },
+    "automotive": {
+      "kind": "profile library",
+      "package": "chamber-library-automotive",
+      "version": "1.0.0",
+      "notes": "Automotive temperature standards library (2026 data set)."
+    }
+  }
+}
