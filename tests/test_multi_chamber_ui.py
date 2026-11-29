@@ -127,3 +127,32 @@ async def test_operator_runs_one_profile_on_two_chambers_from_the_chambers_page(
     await user.should_see(marker=f"stop-group-{group.group_id}", retries=50)
     user.find(marker=f"stop-group-{group.group_id}").click()
     await user.should_see("STOP sent to each chamber", retries=50)
+
+
+async def test_remove_dialog_survives_the_periodic_tile_refresh(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    """Regression: the password dialog was parented to the Remove button inside the
+    refreshable tile grid, so the 2 s refresh timer deleted it before the operator
+    could type the password."""
+    import asyncio
+
+    from chamber_web.hil.chamber_settings import ChamberSettings
+
+    application, user = await _login_admin(create_user, monkeypatch, tmp_path)
+    registry = application.chamber_registry()
+    from chamber_web.security import nicegui as security_ui
+    admin = security_ui._store.login("admin", "admin")
+    await registry.add(admin.session, admin.csrf, "admin",
+                       ChamberSettings(chamber_type="simulator", chamber_id="sim-2"))
+
+    await user.open("/chambers")
+    await user.should_see(marker="remove-sim-2", retries=30)
+    user.find(marker="remove-sim-2").click()
+    await user.should_see("Remove chamber sim-2?", retries=30)
+    # Outlive at least one tick of the 2 s tile refresh timer.
+    await asyncio.sleep(2.5)
+    await user.should_see("Remove chamber sim-2?")
+    user.find("Administrator password").type("admin")
+    user.find("Confirm").click()
+    await user.should_see("Chamber sim-2 removed", retries=50)
+    assert not registry.has("sim-2")
