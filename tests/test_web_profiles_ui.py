@@ -154,7 +154,7 @@ async def test_operator_runs_saved_revision_and_stops_it(
         if element._props.get("label") == "Saved profiles"
     )
     saved_selector.value = saved.profile_id
-    user.find("Load").click()
+    user.find(marker="load-profile").click()
     await user.should_see("Loaded latest persisted revision")
     user.find("Run Loaded Revision").click()
     await user.should_see("Started revision 1 in simulation", retries=50)
@@ -222,7 +222,7 @@ async def test_revoked_session_cannot_export_profile_revision(
         if element._props.get("label") == "Saved profiles"
     )
     saved_selector.value = saved.profile_id
-    user.find("Load").click()
+    user.find(marker="load-profile").click()
     await user.should_see("Loaded latest persisted revision")
 
     user.find("Download ZIP (lossless)").click()

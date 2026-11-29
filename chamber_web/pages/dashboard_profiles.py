@@ -327,12 +327,13 @@ def _build():
                 on_change=lambda event: selection_changed(event.value),
             ).props("outlined dense").classes("control-field")
             reload_button = ui.button(
-                "Reload", icon="refresh",
+                icon="refresh",
                 on_click=lambda: (refresh_library(),
                                   selection_changed(profile_select.value)),
-            ).props("outline no-caps").classes("control-button")
+            ).props('flat round dense aria-label="Reload saved profiles"').tooltip(
+                "Reload saved profiles")
         library_info = ui.label("").classes("text-xs text-grey-7")
-        with ui.row().classes("control-row wrap"):
+        with ui.row().classes("control-row wrap run-buttons"):
             run_button = ui.button(
                 "Run Profile", icon="play_arrow",
                 on_click=lambda: run_action("start"),
