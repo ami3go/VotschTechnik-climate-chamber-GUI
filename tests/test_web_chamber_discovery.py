@@ -150,15 +150,11 @@ def _no_socket(monkeypatch):
     return calls
 
 
-async def _fill_physical(user, *, lab=False):
+async def _fill_physical(user):
     await _choose_votsch(user)
     user.find("Chamber ID (letters, digits, _ or -)").type("lab-1")
     user.find("IP address (private IPv4)").type("192.168.10.20")
     user.find("Expected serial number").type("ABC123")
-    if lab:
-        user.find("Isolated lab mode (unattended profile runs)").click()
-    else:
-        user.find("Supervised operation: a trained person is present at this chamber").click()
 
 
 @pytest.mark.parametrize("changed_password", [False, True])
@@ -195,11 +191,16 @@ async def test_physical_chamber_add_with_factory_pin_warning(
         (False, True) if changed_password else (True, True))
 
 
-async def test_physical_chamber_add_in_isolated_lab_mode(
+async def test_physical_chamber_add_gets_full_control_without_mode_choice(
         create_user: Callable[[], User], monkeypatch, tmp_path):
     _no_socket(monkeypatch)
     _, user = await _admin(create_user, monkeypatch, tmp_path)
-    await _fill_physical(user, lab=True)
+    await _fill_physical(user)
+    await user.should_see("Operators get full control")
+    for gone in ("Supervised operation: a trained person is present at this chamber",
+                 "Isolated lab mode (unattended profile runs)",
+                 "Supervised Operational Mode (independent watchdog required)"):
+        await user.should_not_see(gone)
     user.find("Current administrator password").type("admin")
     user.find("Add chamber").click()
     await user.should_see("saved but offline", retries=50)
@@ -207,6 +208,7 @@ async def test_physical_chamber_add_in_isolated_lab_mode(
         encoding="utf-8"))["chambers"]
     entry = next(c for c in saved if c["chamber_id"] == "lab-1")
     assert entry["lab_mode"] is True
+    assert entry["operational_mode"] is False
     assert entry["h02_permit_file"] == "" and entry["h02_witness"] == ""
 
 
@@ -218,7 +220,6 @@ async def test_invalid_physical_chamber_is_refused_without_connecting(
     user.find("Chamber ID (letters, digits, _ or -)").type("bad-1")
     user.find("IP address (private IPv4)").type("8.8.8.8")
     user.find("Expected serial number").type("ABC123")
-    user.find("Supervised operation: a trained person is present at this chamber").click()
     user.find("Current administrator password").type("admin")
     user.find("Add chamber").click()
     await user.should_see("Add refused", retries=50)
