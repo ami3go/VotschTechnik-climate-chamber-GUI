@@ -108,8 +108,13 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
                 return
             ui.navigate.to("/")
 
+        dialog_host: list = []  # stable parent, set once the page frame exists
+
         async def confirm_password(title: str, detail: str) -> str | None:
-            with ui.dialog() as dialog, ui.card().classes("min-w-96"):
+            # The dialog must NOT be parented to the clicked button: that button lives
+            # inside ``render_tiles``, which the 2 s timer rebuilds, and the refresh
+            # would delete the dialog while the password is being typed.
+            with dialog_host[0], ui.dialog() as dialog, ui.card().classes("min-w-96"):
                 ui.label(title).classes("panel-heading")
                 ui.label(detail).classes("text-sm")
                 field = ui.input("Administrator password", password=True).props(
@@ -192,6 +197,7 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
             if registry.catalogue_error:
                 ui.label(f"Chamber catalogue problem: {registry.catalogue_error}").classes(
                     "text-negative")
+            dialog_host.append(ui.element("div"))
             render_tiles()
             ui.timer(2.0, render_tiles.refresh)
             if is_admin:
