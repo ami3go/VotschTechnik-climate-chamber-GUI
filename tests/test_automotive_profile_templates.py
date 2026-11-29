@@ -119,3 +119,35 @@ def test_old_profiles_not_blocked_by_research_marker():
     clean = replace(candidate, migration_warning=None,
                     steps=(replace(candidate.steps[0], notes="Verified user profile"),))
     assert not is_unapproved_automotive_template(clean)
+
+
+def test_adopting_a_library_template_makes_a_new_plain_profile(tmp_path):
+    store = ProfileStore(tmp_path / "profiles.db")
+    editor = ProfileEditorService(store, "chamber-A")
+    template = candidate_draft("ISO-COLD-STORAGE", tolerance_c=1,
+                               stabilize_s=120, reach_timeout_s=3600)
+    saved_template = editor.save(template)  # the library copy itself stays blocked
+    adopted = editor.adopt_library_draft(saved_template, "My cold soak")
+    assert adopted.profile_id is None and adopted.dirty
+    assert not is_unapproved_automotive_template(adopted.profile)
+    assert adopted.profile.steps[0].notes.startswith("Library ISO-COLD-STORAGE")
+    assert "DO NOT RUN" not in adopted.profile.description
+    assert adopted.profile.steps[0].target_temperature_c == template.profile.steps[0].target_temperature_c
+    mine = editor.save(adopted)
+    assert mine.profile_id != saved_template.profile_id
+    assert is_unapproved_automotive_template(editor.open(saved_template.profile_id).profile)
+    assert not is_unapproved_automotive_template(editor.open(mine.profile_id).profile)
+    # Exported and re-imported, the operator profile stays a plain profile.
+    assert not is_unapproved_automotive_template(
+        import_profile_zip(export_profile_zip(mine.profile)))
+
+
+def test_adopting_needs_a_library_template_and_a_name(tmp_path):
+    editor = ProfileEditorService(ProfileStore(tmp_path / "p.db"), "chamber-A")
+    with pytest.raises(ValueError, match="Not a library template"):
+        editor.adopt_library_draft(editor.new_draft(), "Anything")
+    template = candidate_draft("ISO-COLD-STORAGE", tolerance_c=1,
+                               stabilize_s=120, reach_timeout_s=3600)
+    for name in ("", "   ", None, template.profile.name):
+        with pytest.raises(ValueError, match="name"):
+            editor.adopt_library_draft(template, name)

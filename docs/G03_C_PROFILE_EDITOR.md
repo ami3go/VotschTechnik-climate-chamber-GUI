@@ -12,9 +12,20 @@ or hardware commands**. Code: `chamber_web/pages/profiles.py` +
 - One **uncommitted server-side draft per open NiceGUI page instance**. Drafts are not persisted
   until Save. A page refresh/reconnect starts a fresh draft; saved profiles must be reloaded
   from the library. Unsaved edits are explicitly labeled and not promised to survive a restart.
-- The Profile Library pages through 100 items; every open is scoped to the configured
-  `chamber_id` obtained from the server dashboard service. There is no chamber picker.
-  Profile IDs are generated in the store and are distinct across duplicates.
+- The page is an explorer (2026-11-29): a test tree on the left with two top-level
+  folders, **Profile Library** (the operator's saved profiles, organised in their own
+  nested folders, e.g. per OEM or project) and the read-only **Automotive Temperature
+  Standards Library** (category › standard › method). Clicking a folder opens it;
+  double-clicking a profile or method (or *Load into editor*) loads it. Loading over
+  unsaved edits asks for confirmation. The editor shows a breadcrumb of where the loaded
+  test lives; New / Save / Save as… / Duplicate / Discard / Import / Export / History
+  sit in one toolbar. Every open is scoped to the configured `chamber_id` obtained from
+  the server dashboard service. There is no chamber picker. Profile IDs are generated
+  in the store and are distinct across duplicates.
+- Folders are organisation only: per chamber, at most 8 levels deep, unique
+  (case-insensitive) names per parent, and only empty folders can be deleted. Moving a
+  profile never creates a revision. New profiles, Save as… copies and imports go into
+  the selected folder; Duplicate places the copy next to its source.
 - AG Grid edits the canonical v2 fourteen-column schema, including enabled, target Celsius,
   optional ramp-up/down Celsius per minute, tolerance, stabilize seconds, dwell seconds,
   reach timeout seconds, chamber run, compressed air, dryer, numbered digital outputs,
@@ -79,6 +90,10 @@ An administrator can override with process environment `CHAMBER_PROFILE_DB`;
 the browser cannot choose a path. Back up via SQLite online backup API, not
 copying a live database. The SQLite schema, foreign keys and immutable-revision
 triggers are owned by G03-B; **no migrations or schema changes** introduced by G03-C.
+Library folders live in a separate file next to it, `<profile db stem>.folders.sqlite3`
+(default `profiles.folders.sqlite3`), with its own fail-closed schema check, so the
+version-1 profile database is untouched. Back it up together with the profile
+database; without it every profile simply appears at the top level.
 
 NiceGUI + AG Grid assets are already part of pinned `nicegui==3.18.0`. No runtime
 CDN, npm, arbitrary Python plugin or hardware communication is added. W01 remains

@@ -84,6 +84,23 @@ class ProfileExecutionServiceTests(unittest.TestCase):
         self.assertFalse(self.backend._running)
         self.assertEqual(self.manager.health(CHAMBER).state, "VERIFIED_STOPPED")
 
+    def test_library_profile_saved_under_a_new_name_is_a_regular_runnable_profile(self):
+        from chamber_web.domain.profile import is_unapproved_automotive_template
+        from chamber_web.services.automotive_profile_templates import candidate_draft
+        from chamber_web.services.profile_editor import ProfileEditorService
+
+        editor = ProfileEditorService(self.store, CHAMBER)
+        template = candidate_draft("ISO-COLD-STORAGE", tolerance_c=1, stabilize_s=120,
+                                   reach_timeout_s=3600)
+        with self.assertRaisesRegex(ValueError, "new name"):
+            editor.adopt_library_draft(template, template.profile.name)
+        mine = editor.save(editor.adopt_library_draft(template, "Cold storage -40 C"))
+        self.assertFalse(is_unapproved_automotive_template(mine.profile))
+        self.assertIn("ISO-COLD-STORAGE", mine.profile.migration_warning)
+        self.service.start(self.operator.session, self.operator.csrf, mine.profile_id, 1)
+        self.assertIsNotNone(self.service.runner)
+        self.service.cancel(self.operator.session, self.operator.csrf)
+
     def _drain(self, *, until=TERMINAL):
         runner = self.service.runner
         for _ in range(400):
