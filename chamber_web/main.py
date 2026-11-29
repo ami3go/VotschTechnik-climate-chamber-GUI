@@ -642,6 +642,59 @@ def dashboard() -> None:
     profile_ui.begin_refresh()
 
 
+def _render_lan_switch_panel() -> None:
+    """ADMIN: allow physical chambers on this LAN server (no restart needed)."""
+    registry = chamber_registry()
+    with ui.column().classes("panel gap-3"):
+        _panel_title("lan", "Physical chambers over LAN")
+        if not registry.lan_relevant:
+            ui.label("This server is not in LAN mode; the switch does not apply here."
+                     ).classes("text-sm text-grey-7")
+        ui.label("Allowed by default. When off, adding or reconnecting a physical "
+                 "chamber is refused on this LAN server. Takes effect immediately for "
+                 "the next add or reconnect; chambers already connected stay connected. "
+                 "Saved on the server and kept across restarts.").classes("text-sm")
+        if registry.lan_locked:
+            ui.label("Locked off: the server was started with CHAMBER_HIL_ALLOW_LAN=0. "
+                     "Restart without it to change this here.").classes(
+                         "font-bold text-negative")
+        status = ui.label().classes("font-bold")
+        allow = ui.switch("Allow physical chambers over LAN",
+                          value=registry.lan_allowed)
+        password = ui.input("Administrator password to save LAN setting",
+                            password=True).props(
+            "autocomplete=current-password").classes("w-full")
+        if registry.lan_locked:
+            allow.disable()
+            password.disable()
+
+        def show() -> None:
+            status.set_text("Current: " + ("ALLOWED" if registry.lan_allowed else "REFUSED"))
+        show()
+
+        async def save() -> None:
+            if not require_authenticated_page(touch=False):
+                return
+            session, csrf = active_tokens()
+            try:
+                await registry.set_allow_lan(session, csrf, password.value or "",
+                                             bool(allow.value))
+            except Exception as exc:
+                ui.notify(f"Not saved: {exc}", color="negative", multi_line=True)
+                allow.value = registry.lan_allowed
+                return
+            finally:
+                password.value = ""
+            show()
+            ui.notify("Physical chambers over LAN " +
+                      ("allowed" if registry.lan_allowed else "refused"), color="positive")
+
+        save_button = ui.button("Save LAN setting", icon="save", on_click=save).props(
+            "outline no-caps")
+        if registry.lan_locked:
+            save_button.disable()
+
+
 @ui.page("/admin")
 def admin_page() -> None:
     """Operator-lease administration, separate from routine chamber control."""
@@ -1063,6 +1116,7 @@ def admin_page() -> None:
                                         security_confirm.close()
                                         await apply_security_profile()
                                     ui.button("Confirm", on_click=confirm_profile_change)
+                    _render_lan_switch_panel()
 
     ui.timer(1.0, refresh_lease, immediate=False)
     refresh_lease()

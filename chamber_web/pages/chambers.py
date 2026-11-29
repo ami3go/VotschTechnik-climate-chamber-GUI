@@ -237,14 +237,11 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
             ui.label(f"Envelope within {HARD_MIN_C:g}…{HARD_MAX_C:g} °C, span at most "
                      f"{MAX_ENVELOPE_SPAN_C:g} °C. The chamber's serial number must match."
                      ).classes("text-xs")
-            acknowledge = ui.checkbox(
-                "Supervised operation: a trained person is present at this chamber")
-            lab_mode = ui.checkbox("Isolated lab mode (unattended profile runs)")
-            operational = ui.checkbox(
-                "Supervised Operational Mode (independent watchdog required)")
-            ui.label("The chamber's own limits, over-temperature protection and "
-                     "emergency stop remain the primary safety layer.").classes(
-                         "text-xs text-orange-9")
+            ui.label("Operators get full control: manual setpoints and profile runs, "
+                     "within the temperature envelope above. No independent software "
+                     "watchdog is used. The chamber's own limits, over-temperature "
+                     "protection and emergency stop remain the primary safety layer."
+                     ).classes("text-xs text-orange-9")
         password = ui.input("Current administrator password", password=True).props(
             "autocomplete=current-password").classes("w-full")
 
@@ -254,10 +251,10 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
             update_visibility()
             address.value = device.address
             serial.value = device.serial_number
-            # Chamber ID, envelope and acknowledgement are deliberately NOT
+            # Chamber ID and envelope are deliberately NOT
             # manufactured from network-discovered data.
-            ui.notify("Address and serial filled. Review safety limits and "
-                      "acknowledgement, then add with the administrator password.",
+            ui.notify("Address and serial filled. Review safety limits, "
+                      "then add with the administrator password.",
                       color="info", multi_line=True)
 
         verify_button.on_click(verify)
@@ -280,9 +277,9 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
                     expected_serial=(serial.value or "").strip() if spec and spec.physical else "",
                     temperature_min_c=float(temp_min.value),
                     temperature_max_c=float(temp_max.value),
-                    person_present_acknowledged=bool(acknowledge.value) and bool(spec and spec.physical),
-                    lab_mode=bool(lab_mode.value) and bool(spec and spec.physical),
-                    operational_mode=bool(operational.value) and bool(spec and spec.physical),
+                    # Physical chambers always get normal full control (manual +
+                    # profile runs) via the isolated-lab admission path.
+                    lab_mode=bool(spec and spec.physical),
                 )
             except (TypeError, ValueError):
                 ui.notify("Temperature limits must be numbers.", color="negative")

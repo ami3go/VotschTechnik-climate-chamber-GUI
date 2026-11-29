@@ -272,9 +272,9 @@ class RegistryTests(unittest.TestCase):
     def await_(self, coroutine):
         return self.loop.run_until_complete(coroutine)
 
-    def registry(self, env=None) -> ChamberRegistry:
+    def registry(self, env=None, policy=None) -> ChamberRegistry:
         registry = ChamberRegistry(
-            security=self.security, deployment_policy=DeploymentPolicy.from_env({}),
+            security=self.security, deployment_policy=policy or DeploymentPolicy.from_env({}),
             process_env=env or {}, adapters=self.adapters,
             catalogue=self.root / "chambers.json",
             legacy_settings=self.root / "chamber_settings.json",
@@ -312,6 +312,52 @@ class RegistryTests(unittest.TestCase):
         again = self.registry()
         self.assertEqual({s.chamber_id: s.online for s in again.slots()},
                          {"demo-chamber": True, "sim-2": True, "hw-1": True})
+
+    @staticmethod
+    def lan_policy():
+        import ipaddress
+        from types import SimpleNamespace
+        return SimpleNamespace(is_lan=True, is_lab=False, bind_host="192.168.50.2",
+                               certfile="cert.pem", keyfile="key.pem",
+                               client_networks=(ipaddress.ip_network("192.168.50.0/24"),))
+
+    def test_lan_physical_chambers_allowed_by_default_and_admin_switch_is_live(self):
+        registry = self.registry(policy=self.lan_policy())
+        self.assertTrue(registry.lan_allowed and registry.lan_relevant)
+        self.assertFalse(registry.lan_locked)
+        self.assertTrue(self.add(registry, physical_settings()).online)
+        # Admin turns it off: the next add is refused, nothing restarted.
+        self.await_(registry.set_allow_lan(self.admin.session, self.admin.csrf,
+                                           PASSWORD, False))
+        self.assertFalse(registry.lan_allowed)
+        with self.assertRaisesRegex(ChamberSafetyError, "Admin > Physical chambers over LAN"):
+            self.add(registry, physical_settings("hw-2", "192.168.50.11", "SN2"))
+        self.assertTrue(registry.get("hw-1") is not None)  # existing chamber stays
+        # Wrong password changes nothing.
+        with self.assertRaises(AuthorizationError):
+            self.await_(registry.set_allow_lan(self.admin.session, self.admin.csrf,
+                                               "wrong", True))
+        self.assertFalse(registry.lan_allowed)
+        # Turned back on: allowed again; the choice survives a restart.
+        self.await_(registry.set_allow_lan(self.admin.session, self.admin.csrf,
+                                           PASSWORD, True))
+        self.assertTrue(self.add(registry, physical_settings("hw-2", "192.168.50.11",
+                                                             "SN2")).online)
+        self.await_(registry.set_allow_lan(self.admin.session, self.admin.csrf,
+                                           PASSWORD, False))
+        self.await_(registry.close_all())
+        self.registries.remove(registry)
+        self.assertFalse(self.registry(policy=self.lan_policy()).lan_allowed)
+
+    def test_lan_env_zero_is_a_lock_the_admin_cannot_override(self):
+        registry = self.registry({"CHAMBER_HIL_ALLOW_LAN": "0"}, policy=self.lan_policy())
+        self.assertTrue(registry.lan_locked)
+        self.assertFalse(registry.lan_allowed)
+        with self.assertRaisesRegex(ChamberSafetyError, "CHAMBER_HIL_ALLOW_LAN=0"):
+            self.await_(registry.set_allow_lan(self.admin.session, self.admin.csrf,
+                                               PASSWORD, True))
+        with self.assertRaisesRegex(ChamberSafetyError, "CHAMBER_HIL_ALLOW_LAN=0"):
+            self.add(registry, physical_settings())
 
     def test_invalid_or_duplicate_chamber_is_refused_and_not_saved(self):
         registry = self.registry()

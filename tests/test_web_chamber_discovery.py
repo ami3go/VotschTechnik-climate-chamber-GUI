@@ -152,15 +152,11 @@ def _no_socket(monkeypatch):
     return calls
 
 
-async def _fill_physical(user, *, lab=False):
+async def _fill_physical(user):
     await _choose_votsch(user)
     user.find("Chamber ID (letters, digits, _ or -)").type("lab-1")
     user.find("IP address (private IPv4)").type("192.168.10.20")
     user.find("Expected serial number").type("ABC123")
-    if lab:
-        user.find("Isolated lab mode (unattended profile runs)").click()
-    else:
-        user.find("Supervised operation: a trained person is present at this chamber").click()
 
 
 @pytest.mark.parametrize("changed_password", [False, True])
@@ -197,11 +193,16 @@ async def test_physical_chamber_add_with_factory_pin_warning(
         (False, True) if changed_password else (True, True))
 
 
-async def test_physical_chamber_add_in_isolated_lab_mode(
+async def test_physical_chamber_add_gets_full_control_without_mode_choice(
         create_user: Callable[[], User], monkeypatch, tmp_path):
     _no_socket(monkeypatch)
     _, user = await _admin(create_user, monkeypatch, tmp_path)
-    await _fill_physical(user, lab=True)
+    await _fill_physical(user)
+    await user.should_see("Operators get full control")
+    for gone in ("Supervised operation: a trained person is present at this chamber",
+                 "Isolated lab mode (unattended profile runs)",
+                 "Supervised Operational Mode (independent watchdog required)"):
+        await user.should_not_see(gone)
     user.find("Current administrator password").type("admin")
     user.find("Add chamber").click()
     await user.should_see("saved but offline", retries=50)
@@ -209,6 +210,7 @@ async def test_physical_chamber_add_in_isolated_lab_mode(
         encoding="utf-8"))["chambers"]
     entry = next(c for c in saved if c["chamber_id"] == "lab-1")
     assert entry["lab_mode"] is True
+    assert entry["operational_mode"] is False
     assert entry["h02_permit_file"] == "" and entry["h02_witness"] == ""
 
 
@@ -220,9 +222,28 @@ async def test_invalid_physical_chamber_is_refused_without_connecting(
     user.find("Chamber ID (letters, digits, _ or -)").type("bad-1")
     user.find("IP address (private IPv4)").type("8.8.8.8")
     user.find("Expected serial number").type("ABC123")
-    user.find("Supervised operation: a trained person is present at this chamber").click()
     user.find("Current administrator password").type("admin")
     user.find("Add chamber").click()
     await user.should_see("Add refused", retries=50)
     assert calls == []
     assert not (tmp_path / "storage" / "chambers.json").exists()
+
+
+async def test_admin_lan_switch_applies_without_restart(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    from nicegui import ui
+
+    application, user = await _admin(create_user, monkeypatch, tmp_path)
+    registry = application.chamber_registry()
+    await user.open("/admin")
+    await user.should_see("Physical chambers over LAN", retries=30)
+    await user.should_see("Current: ALLOWED")
+    switch = user.find(kind=ui.switch, content="Allow physical chambers over LAN")
+    switch.click()
+    user.find("Administrator password to save LAN setting").type("admin")
+    user.find("Save LAN setting").click()
+    await user.should_see("Current: REFUSED", retries=30)
+    assert registry.lan_allowed is False
+    saved = json.loads((tmp_path / "storage" / "server_settings.json").read_text(
+        encoding="utf-8"))
+    assert saved["allow_lan"] is False and saved["saved_by"] == "admin"
