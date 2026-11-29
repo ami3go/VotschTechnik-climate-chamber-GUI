@@ -92,3 +92,38 @@ async def test_viewer_sees_chambers_but_no_add_form(
     await user.should_see("Installed chamber drivers", retries=30)
     await user.should_not_see("Add a chamber")
     await user.should_not_see("Remove")
+
+
+async def test_operator_runs_one_profile_on_two_chambers_from_the_chambers_page(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    from nicegui import ui
+
+    from chamber_web.hil.chamber_settings import ChamberSettings
+    from chamber_web.pages import profiles as profiles_page
+
+    monkeypatch.setenv("CHAMBER_PROFILE_DB", str(tmp_path / "profiles.sqlite3"))
+    profiles_page.get_profile_editor_service.cache_clear()
+    application, user = await _login_admin(create_user, monkeypatch, tmp_path)
+    registry = application.chamber_registry()
+    from chamber_web.security import nicegui as security_ui
+    admin = security_ui._store.login("admin", "admin")
+    await registry.add(admin.session, admin.csrf, "admin",
+                       ChamberSettings(chamber_type="simulator", chamber_id="sim-2"))
+    editor = profiles_page.get_profile_editor_service("demo-chamber")
+    editor.save(editor.new_draft())
+
+    await user.open("/chambers")
+    await user.should_see("Run a profile on several chambers", retries=30)
+    by_label = {getattr(e, "props", {}).get("label"): e for e in user.find(ui.select).elements}
+    by_label["Saved profile (current revision)"].set_value(
+        next(iter(by_label["Saved profile (current revision)"].options)))
+    by_label["Run on chambers"].set_value(["demo-chamber", "sim-2"])
+    user.find("Start / schedule group").click()
+    await user.should_see("Group started on all chambers", retries=50)
+    group = application.group_runs().groups()[0]
+    assert group.status == "RUNNING"
+    assert {m.chamber_id for m in group.members} == {"demo-chamber", "sim-2"}
+    # The group list redraws after the start; allow a slow CI runner to catch up.
+    await user.should_see(marker=f"stop-group-{group.group_id}", retries=50)
+    user.find(marker=f"stop-group-{group.group_id}").click()
+    await user.should_see("STOP sent to each chamber", retries=50)

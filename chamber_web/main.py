@@ -26,6 +26,7 @@ from .hil.supervised_profile import SupervisedProfileRuntime
 from .pages.chambers import register_chambers_page, render_chamber_selector
 from .composition.chamber_registry import ChamberRegistry
 from .composition.chamber_runtime import ChamberRuntime
+from .composition.group_runs import GroupRunService
 from .security.nicegui import (active_tokens, cookie_secret, current_actor, deployment_policy,
                                get_security, logout, require_authenticated_page)
 from .security.auth import AuthenticationError, AuthorizationError, Role, SecurityProfile
@@ -141,10 +142,25 @@ async def _shutdown_profile_runs() -> None:
     await shutdown_profile_execution()
 
 
+def _execution_for(chamber_id: str):
+    from .pages.profiles import get_profile_execution_service
+    return get_profile_execution_service(chamber_id)
+
+
+# MC-08: one profile on several chambers, now or scheduled.
+_GROUPS = GroupRunService(registry=_REGISTRY, security_provider=get_security,
+                          execution_provider=_execution_for)
+
+
+def group_runs() -> GroupRunService:
+    return _GROUPS
+
+
 app.on_startup(_startup_profile_recording)
 app.on_startup(_REGISTRY.start_all)
 # Each chamber STOPs its running profile before its watchdog and backend close;
 # chambers close in reverse order.
+app.on_shutdown(_GROUPS.shutdown)  # pending schedules never fire after shutdown
 app.on_shutdown(_shutdown_profile_runs)
 app.on_shutdown(_REGISTRY.close_all)
 
@@ -213,8 +229,15 @@ register_pages(
     run_exporter=RunExportService(_run_journal_store, get_security),
     discovery_provider=lambda network: discover_votsch_chambers(network),
 )
+def _editor_for(chamber_id: str):
+    from .pages.profiles import get_profile_editor_service
+    return get_profile_editor_service(chamber_id)
+
+
 register_chambers_page(registry_provider=chamber_registry, selected_id=selected_chamber_id,
-                       select=select_chamber, dashboard_provider=get_dashboard_service)
+                       select=select_chamber, dashboard_provider=get_dashboard_service,
+                       groups_provider=group_runs, editor_provider=_editor_for,
+                       discovery_provider=lambda network: discover_votsch_chambers(network))
 install_header_extension(
     lambda: render_chamber_selector(chamber_registry, selected_chamber_id, select_chamber))
 
@@ -286,10 +309,24 @@ def dashboard() -> None:
             ui.notify(result.message, color="warning")
         refresh_manual()
 
-    def use_suggestion() -> None:
+    shown_presets: list[tuple[float, ...] | None] = [None]
+
+    def use_suggestion(value: float) -> None:
         # Cosmetic text-field helper: never dispatch a preset automatically.
-        if preset_select.value is not None:
-            target_input.value = preset_select.value
+        target_input.value = value
+
+    def render_presets(values: tuple[float, ...]) -> None:
+        if values == shown_presets[0]:
+            return
+        shown_presets[0] = values
+        preset_row.clear()
+        with preset_row:
+            if values:
+                ui.label("Suggestions:").classes("preset-caption")
+            for value in values:
+                ui.button(f"{value:g} °C", on_click=lambda v=value: use_suggestion(v)).props(
+                    "outline dense no-caps size=sm").classes("preset-chip").tooltip(
+                        "Fills the target field only — press Set Target to send")
 
     def refresh_manual() -> None:
         if not require_authenticated_page(touch=False):
@@ -316,13 +353,7 @@ def dashboard() -> None:
             (stop_button, data.can_stop),
         ):
             button.enable() if available else button.disable()
-        choices = {n: f"{n:g} °C · suggestion only"
-                   for n in data.presets_c}
-        if choices != preset_select.options:
-            preset_select.options = choices
-            if preset_select.value not in choices:
-                preset_select.value = None
-            preset_select.update()
+        render_presets(tuple(data.presets_c))
         if data.last_command:
             outcome_label.set_text(
                 f"{data.last_command.state.value} · {data.last_command.action} · "
@@ -379,84 +410,79 @@ def dashboard() -> None:
                                     "Stop", icon="stop",
                                     on_click=lambda: execute_manual("stop")).props(
                                         "color=deep-orange no-caps").disable().classes("toolbar-button")
-                        ui.separator()
-                        # The top of the chamber card always identifies the
-                        # configured device; a separate line distinguishes
-                        # configured identity from live verified readback.
-                        with ui.element("div").classes("chamber-identity-grid"):
-                            with ui.column().classes("chamber-identity-field gap-1"):
-                                ui.label("Chamber").classes("chamber-identity-caption")
+                        # Identity strip: configured device on one line, then a
+                        # status chip separating configuration from verified readback.
+                        with ui.column().classes("cc-identity gap-0"):
+                            with ui.row().classes("items-center gap-2 no-wrap w-full"):
+                                ui.icon("science" if _rt.hil is None
+                                        else "precision_manufacturing").classes("cc-icon")
                                 chamber_name_label = ui.label(
                                     f"Simulator · {service.chamber_id}" if _rt.hil is None
                                     else f"Vötsch chamber · {service.chamber_id}"
-                                ).classes("chamber-identity-value")
-                            with ui.column().classes("chamber-identity-field gap-1"):
-                                ui.label("IP address").classes("chamber-identity-caption")
-                                chamber_ip_label = ui.label(
-                                    "Not applicable (simulation)" if _rt.hil is None
-                                    else _rt.hil.address
-                                ).classes("chamber-identity-value")
-                            with ui.column().classes("chamber-identity-field gap-1"):
-                                ui.label("Serial number").classes("chamber-identity-caption")
-                                chamber_serial_label = ui.label(
-                                    "Not applicable (simulation)" if _rt.hil is None
-                                    else _rt.hil.expected_serial
-                                ).classes("chamber-identity-value")
-                        chamber_identity_status_label = ui.label(
-                            "Simulation — no physical chamber connected" if _rt.hil is None
-                            else "Configured identity — not yet verified"
-                        ).classes("chamber-identity-status")
-                        with ui.element("div").classes("metric-row"):
-                            with ui.column().classes("metric gap-1"):
+                                ).classes("cc-name")
+                                chamber_identity_status_label = ui.label(
+                                    "Simulation — no physical chamber connected" if _rt.hil is None
+                                    else "Configured identity — not yet verified"
+                                ).classes("cc-chip")
+                            with ui.row().classes("cc-meta items-center gap-3"):
+                                with ui.row().classes("items-center gap-1 no-wrap"):
+                                    ui.label("IP address").classes("cc-meta-key")
+                                    chamber_ip_label = ui.label(
+                                        "Not applicable (simulation)" if _rt.hil is None
+                                        else _rt.hil.address).classes("cc-meta-value")
+                                with ui.row().classes("items-center gap-1 no-wrap"):
+                                    ui.label("Serial number").classes("cc-meta-key")
+                                    chamber_serial_label = ui.label(
+                                        "Not applicable (simulation)" if _rt.hil is None
+                                        else _rt.hil.expected_serial).classes("cc-meta-value")
+                        # Readout: what the chamber is doing right now.
+                        with ui.element("div").classes("cc-readout"):
+                            with ui.column().classes("gap-0"):
                                 ui.label("Measured").classes("metric-caption")
                                 current_label = ui.label("—").classes("metric-value")
-                            with ui.column().classes("metric gap-1"):
+                            ui.icon("arrow_forward").classes("cc-arrow")
+                            with ui.column().classes("gap-0"):
                                 ui.label("Setpoint").classes("metric-caption")
-                                manual_target_label = ui.label("—").classes("metric-value")
-                            with ui.column().classes("metric gap-1"):
-                                ui.label("State").classes("metric-caption")
-                                status_label = ui.label("UNKNOWN").classes("status-pill")
-                                quality_label = ui.label("Awaiting telemetry").classes("text-xs text-grey-7")
-                        with ui.element("div").classes("control-grid single-section"):
-                            # Target: what the chamber should do.
-                            with ui.column().classes("control-section gap-2"):
-                                ui.label("Target").classes("section-title")
-                                with ui.row().classes("control-row"):
-                                    target_input = ui.number(
-                                        "Target °C", value=23.0, step=0.5).props(
-                                            "outlined dense").classes("control-field")
-                                    set_button = ui.button(
-                                        "Set Target", icon="thermostat",
-                                        on_click=lambda: execute_manual("set_temperature")).props(
-                                            "unelevated color=primary no-caps").disable().classes(
-                                                "control-button")
-                                with ui.row().classes("control-row"):
-                                    preset_select = ui.select(
-                                        options={}, label="Suggested targets only").props(
-                                            "outlined dense").classes("control-field")
-                                    ui.button("Fill target", icon="edit",
-                                              on_click=use_suggestion).props(
-                                                  "outline no-caps").classes("control-button")
-                                # Saved profiles: same service/runner as /profiles.
-                                profile_ui.render_controls()
-                                with ui.column().classes("gap-0"):
-                                    ui.label("Simulated capability range (not site-certified)" if _rt.hil is None
-                                             else "HIL software envelope (not site-certified)").classes(
-                                                 "metric-caption")
-                                    limits_label = ui.label("Waiting for backend capabilities").classes(
-                                        "font-medium")
-                                    ramp_detail_label = ui.label(
-                                        "Gradients/modes unavailable; no ramp writes").classes(
-                                            "text-xs text-grey-7")
-                        # Status footer: last outcome and standing safety notes.
-                        with ui.column().classes("control-status gap-1"):
+                                manual_target_label = ui.label("—").classes(
+                                    "metric-value cc-setpoint")
+                            with ui.column().classes("cc-state gap-1"):
+                                status_label = ui.label("UNKNOWN").classes(
+                                    "status-pill state-unknown")
+                                quality_label = ui.label("Awaiting telemetry").classes(
+                                    "cc-quality")
+                        # Target: what the chamber should do.
+                        with ui.column().classes("cc-section gap-1"):
+                            ui.label("Target").classes("section-title")
+                            with ui.row().classes("control-row"):
+                                target_input = ui.number(
+                                    "Target °C", value=23.0, step=0.5).props(
+                                        "outlined dense").classes("control-field")
+                                set_button = ui.button(
+                                    "Set Target", icon="thermostat",
+                                    on_click=lambda: execute_manual("set_temperature")).props(
+                                        "unelevated color=primary no-caps").disable().classes(
+                                            "control-button")
+                            # Suggestions only fill the field; nothing is sent.
+                            preset_row = ui.row().classes("preset-row")
+                        with ui.column().classes("cc-section gap-1"):
+                            # Saved profiles: same service/runner as /profiles.
+                            profile_ui.render_controls()
+                        # Footer: last outcome, envelope and standing safety notes.
+                        with ui.column().classes("control-status gap-0"):
                             outcome_label = ui.label("IDLE — no manual command").classes("outcome-line")
+                            with ui.row().classes("cc-foot items-center gap-1"):
+                                ui.label("Simulated range (not site-certified):" if _rt.hil is None
+                                         else "HIL software envelope (not site-certified):")
+                                limits_label = ui.label("waiting for backend capabilities").classes(
+                                    "font-medium")
+                                ui.label("·")
+                                ramp_detail_label = ui.label(
+                                    "Gradients/modes unavailable; no ramp writes")
                             capability_detail_label = ui.label("Capabilities unverified").classes(
-                                "text-xs text-orange-9")
+                                "cc-warn")
                             ui.label(
                                 "Web STOP is a best-effort control command, not an emergency stop."
-                            ).classes("text-xs text-orange-9")
-
+                            ).classes("cc-warn")
 
                     with ui.column().classes("panel"):
                         profile_ui.render_card()
@@ -558,6 +584,9 @@ def dashboard() -> None:
         chamber_ip_label.set_text(chamber_details.ip_address)
         chamber_serial_label.set_text(chamber_details.serial_number)
         chamber_identity_status_label.set_text(chamber_details.identity_status)
+        identity_tone = ("ok" if chamber_details.identity_status == "Live identity verified"
+                         else "sim" if _rt.hil is None else "warn")
+        chamber_identity_status_label.classes(replace=f"cc-chip {identity_tone}")
         backend_label.set_text(f"● {display.mode} · {display.quality} · {display.operation}")
         backend_id_label.set_text(
             f"Backend: {identity.backend_id} · {view.chamber_id}" if identity
@@ -566,8 +595,13 @@ def dashboard() -> None:
         current_label.set_text(display.measured)
         manual_target_label.set_text(display.setpoint)
         status_label.set_text(display.operation)
-        quality_label.set_text(f"Quality: {display.quality} · {display.message} · "
-                               f"sample: {display.sampled_utc}")
+        state_tone = {"RUNNING": "run", "STOPPED": "stop", "FAULT": "fault"}.get(
+            display.operation, "unknown")
+        status_label.classes(replace=f"status-pill state-{state_tone}")
+        good = display.quality == "GOOD"
+        quality_label.set_text(f"{display.quality} · {display.sampled_utc}" if good
+                               else f"{display.quality} · {display.message}")
+        quality_label.classes(replace="cc-quality" if good else "cc-quality bad")
         limits_label.set_text(capability.temperature_range)
         capability_detail_label.set_text(
             "SIMULATED manual control — requires operator lease and fresh readback; "

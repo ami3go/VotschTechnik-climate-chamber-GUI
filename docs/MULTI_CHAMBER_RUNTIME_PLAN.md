@@ -50,6 +50,13 @@ Single-chamber bottlenecks removed by this plan:
 | MC-06 | **Composition root.** `main.py` builds the registry instead of globals; accessors take an explicit `chamber_id` (default: the user's selected chamber). Back-compatible accessors keep existing callers working. | `main.py`, `pages/profiles.py`, `pages/dashboard_profiles.py`, `ui_pages.py` | Full existing suite passes unchanged except intentional policy tests |
 | MC-07 | **UI.** Chamber selector in the top bar (per user, server-side storage; pages bind to the chamber they were built for, so a handler never acts on a different chamber). New **Chambers** page: overview tiles (state, temperature, adapter, mode), add form with adapter choice, remove, retry, and the adapter list including unavailable plugins. | `pages/chambers.py`, `main.py` | NiceGUI user-simulation tests: add simulator at runtime, switch, command, remove |
 
+### Follow-up packages (2026-11-29)
+
+| ID | Package | Main files | Acceptance (software) |
+|---|---|---|---|
+| MC-08 | **Group runs and schedules.** Run one saved revision on 2–8 chambers, now or at a set time. All-or-nothing start (preflight every member, cancel already-started members if a later start fails); after the start members run and stop independently; explicit "Stop group" sends each chamber its own STOP. The revision is copied into each target library (deduped by SHA-256). Schedules need the user's password, open a dedicated session of the same user, are bounded by the session lifetime, re-authorize at the due time, and are cancelled by a server restart. | `composition/group_runs.py`, `pages/chambers.py` | `tests/test_group_runs.py`; UI group start/stop |
+| MC-09 | **Retire the legacy single-chamber Settings form.** Settings shows a read-only summary and links to Chambers; network auto-detect moved into the Chambers Add form. The legacy file is still migrated. | `pages/chamber_config.py`, `pages/chambers.py` | `tests/test_web_chamber_discovery.py`, `tests/test_web_pages_ui.py` |
+
 ## Safety rules carried over (must not regress)
 
 - Every chamber keeps its own G04 STOP fencing, lease, identity/serial pin and envelope. STOP and
@@ -67,6 +74,6 @@ Single-chamber bottlenecks removed by this plan:
 
 ## Out of scope (later)
 
-Per-chamber user permissions, coordinated multi-chamber profiles/schedules, fleet alerts and
+Per-chamber user permissions, persistent schedules that survive a restart, fleet alerts and
 reporting, non-IPv4 (serial/USB) physical transports, simultaneous multi-chamber physical HIL
 qualification. Physical qualification of each chamber remains #112 per unit.

@@ -219,6 +219,33 @@ def _rows(draft: EditorDraft) -> list[dict]:
     return rows
 
 
+def profile_preview_points(steps) -> tuple[list[list[float]], float]:
+    """Approximate temperature-over-time points for the editor preview.
+
+    Display only, never used for execution: enabled steps in order; the ramp
+    takes |delta| / gradient minutes when that gradient is set, otherwise it is
+    drawn as an immediate change. Then the step holds for stabilize + dwell.
+    Waiting to reach the target (up to the reach timeout) is not modelled.
+    """
+    points: list[list[float]] = []
+    t = 0.0
+    previous: float | None = None
+    for step in steps:
+        if not step.enabled:
+            continue
+        target = float(step.target_temperature_c)
+        if previous is not None and target != previous:
+            gradient = (step.ramp_up_c_per_min if target > previous
+                        else step.ramp_down_c_per_min)
+            if gradient is not None and float(gradient) > 0:
+                t += abs(target - previous) / float(gradient)
+        points.append([round(t, 2), target])
+        t += (float(step.stabilize_s) + float(step.dwell_s)) / 60.0
+        points.append([round(t, 2), target])
+        previous = target
+    return points, t
+
+
 @ui.page("/profiles")
 def profiles_page() -> None:
     if not require_authenticated_page():
@@ -261,7 +288,10 @@ def profiles_page() -> None:
         for col in columns:
             if col["field"] != "step":
                 col["editable"] = not draft.read_only and can_mutate
+        # Grow with the steps instead of a large empty box (scrolls past ~10 rows).
+        grid.style(replace=f"height:{min(440, 50 + 42 * max(1, len(draft.profile.steps)))}px")
         grid.update()
+        update_preview()
         name_input.value = draft.profile.name
         description_input.value = draft.profile.description
         repeat_input.value = draft.profile.repeat_count
@@ -288,6 +318,19 @@ def profiles_page() -> None:
         )
         version_input.value = draft.viewed_revision or 1
         show_warnings()
+
+    def update_preview() -> None:
+        points, total_min = profile_preview_points(draft.profile.steps)
+        preview_chart.options["series"][0]["data"] = points
+        preview_chart.update()
+        enabled = sum(1 for step in draft.profile.steps if step.enabled)
+        hours, minutes = divmod(int(round(total_min)), 60)
+        repeats = draft.profile.repeat_count or 1
+        preview_summary.set_text(
+            f"{enabled} active step{'s' if enabled != 1 else ''} · "
+            f"≈ {hours} h {minutes:02d} min per pass"
+            + (f" · × {repeats} repeats" if repeats > 1 else "")
+            + " · ramps from set gradients; reach waits not included")
 
     def refresh_library() -> None:
         require_read()
@@ -684,6 +727,7 @@ def profiles_page() -> None:
             for e in reversed(view.events)
         ]
         run_events.update()
+        run_events.set_visibility(bool(view.events))
 
     def refresh_run() -> None:
         session, _ = active_tokens()
@@ -744,224 +788,296 @@ def profiles_page() -> None:
             ui.button("Close", on_click=import_dialog.close).props("flat")
     from chamber_web.main import get_dashboard_service
     from chamber_web.ui_pages import page_frame
+    from chamber_web.main import profile_execution_is_simulation, profile_execution_lab
+    lab = profile_execution_lab(service.chamber_id)
+    if profile_execution_is_simulation(service.chamber_id):
+        mode_text = "SIMULATION · Saved revisions run only against the simulated chamber"
+    elif lab is not None and lab.independent_watchdog:
+        mode_text = ("PHYSICAL CHAMBER · supervised operational mode · "
+                     "independent watchdog required for all profile runs")
+    elif lab is not None:
+        mode_text = ("PHYSICAL CHAMBER · isolated lab mode · saved revisions drive the "
+                     "real chamber")
+    else:
+        mode_text = ("PHYSICAL CHAMBER · profile runs disabled — enable isolated lab mode "
+                     "in Settings or configure a supervised H02 permit in the environment")
+
+    def panel_title(icon: str, text: str):
+        with ui.row().classes("items-center gap-2 no-wrap"):
+            ui.icon(icon).classes("pf-title-icon")
+            ui.label(text).classes("panel-heading")
+
     with page_frame("/profiles", get_dashboard_service(service.chamber_id), title="Profiles"):
-        ui.label("Persistent Profiles / Revisions").classes("panel-heading")
-        from chamber_web.main import profile_execution_is_simulation, profile_execution_lab
-        ui.label("SIMULATION · Saved revisions run only against the simulated chamber"
-                 if profile_execution_is_simulation(service.chamber_id) else
-                 "PHYSICAL CHAMBER · supervised operational mode · "
-                 "independent watchdog required for all profile runs"
-                 if profile_execution_lab(service.chamber_id) is not None and profile_execution_lab(service.chamber_id).independent_watchdog else
-                 "PHYSICAL CHAMBER · isolated lab mode · saved revisions drive the real chamber"
-                 if profile_execution_lab(service.chamber_id) is not None else
-                 "PHYSICAL CHAMBER · profile runs disabled — enable isolated lab mode "
-                 "in Settings or configure a supervised H02 permit in the environment"
-                 ).classes("text-xs text-orange-9")
-        ui.label("Profiles are saved on the server. Editing never starts or controls "
-                 "the physical chamber.").classes("demo-banner w-full")
-        with ui.column().classes("panel gap-3"):
-            ui.label("Profile Library").classes("panel-heading")
-            with ui.row().classes("items-center w-full gap-2"):
-                profile_select = ui.select({}, label="Saved profiles", with_input=True).props(
-                    "outlined dense").classes("flex-grow")
-                ui.button("Load", icon="folder_open", on_click=load_profile).props(
-                    "outline no-caps")
-                new_button = ui.button("New", icon="add", on_click=new_profile).props(
-                    "outline no-caps")
-                discard_button = ui.button("Discard Edits", icon="undo", on_click=discard).props(
-                    "outline no-caps")
-            with ui.row().classes("items-center gap-2"):
-                ui.button("Previous 100", on_click=lambda: paginate(-1)).props(
-                    "flat no-caps")
-                ui.button("Next 100", on_click=lambda: paginate(1)).props(
-                    "flat no-caps")
-                count_label = ui.label("").classes("text-xs text-grey-7")
-        with ui.column().classes("panel gap-2"):
-            ui.label("Automotive Temperature Standards Library").classes("panel-heading")
-            ui.label(
-                "86 researched standards · 60 extracted method variants. "
-                "All research candidates are UNAPPROVED and blocked at execution. "
-                "No profile is automatically added to the saved library."
-            ).classes("text-xs text-orange-9")
-            standard_select = ui.select(
-                {item.id: f"{item.standard} · {item.id}" for item in standards},
-                label="Select standard / OEM", with_input=True,
-                on_change=lambda _: select_standard(),
-            ).props("outlined dense").classes("w-full")
-            standard_detail = ui.label(
-                "Choose a standard to inspect extracted test methods."
-            ).classes("text-xs text-grey-7")
-            method_select = ui.select(
-                {}, label="Select method / temperature profile",
-                with_input=True, on_change=lambda _: select_method(),
-            ).props("outlined dense").classes("w-full")
-            method_detail = ui.label("No extracted method selected.").classes(
-                "text-xs text-orange-9")
-            coverage_label = ui.label(
-                "Chamber-reported limits are not a physical qualification. "
-                "85% refers to temperature setpoints only, not test compliance."
-            ).classes("text-xs text-orange-9")
-            with ui.row().classes("gap-2 flex-wrap"):
-                partial_min = ui.number(
-                    "ISO step Tmin °C (partial assessment)"
-                ).props("outlined dense").style("width:210px")
-                partial_max = ui.number(
-                    "ISO step Tmax °C (partial assessment)"
-                ).props("outlined dense").style("width:210px")
-                ui.button(
-                    "Check partial (≥85%)", icon="fact_check",
-                    on_click=check_partial_coverage,
-                ).props("outline no-caps")
-            with ui.row().classes("gap-2 flex-wrap"):
-                template_target = ui.number(
-                    "Tmin / Tmax / severity °C (only if not fixed)"
-                ).props("outlined dense").style("width:210px")
-                template_duration = ui.number(
-                    "Dwell seconds (required for partial / IEC)", min=1
-                ).props("outlined dense").style("width:220px")
-                template_tolerance = ui.number(
-                    "DUT tolerance °C (required)", min=0.001
-                ).props("outlined dense").style("width:210px")
-                template_stabilization = ui.number(
-                    "DUT stabilization seconds (required)", min=1
-                ).props("outlined dense").style("width:220px")
-                template_reach = ui.number(
-                    "Reach watchdog seconds (required)", min=1
-                ).props("outlined dense").style("width:210px")
-            make_candidate_button = ui.button(
-                "Create unapproved research draft",
-                icon="science", on_click=make_template_draft,
-            ).props("outline no-caps")
-            make_candidate_button.disable()
-            ui.label(
-                "PARTIALLY means >=85% of extracted temperature setpoint occurrences "
-                "inside the application-reported envelope, NOT 85% of a standard. "
-                "Missing setpoints are omitted and recorded, not substituted. "
-                "No DUT supply switching, controlled ramps, thermal shock or humidity. "
-                "A complete OEM clause and physical facility qualification remain mandatory."
-            ).classes("text-xs text-grey-7")
-        with ui.column().classes("panel gap-3"):
-            with ui.row().classes("panel-head"):
-                ui.label("Profile Editor").classes("panel-heading")
-                with ui.row().classes("gap-2"):
-                    save_button = ui.button("Save Revision", icon="save",
-                                            on_click=save).props("no-caps")
-                    duplicate_button = ui.button("Duplicate Profile", icon="content_copy",
-                              on_click=duplicate).props("outline no-caps")
-            status_label = ui.label("").classes("text-xs text-grey-7")
-            conflict_label = ui.label("").classes("text-sm text-negative")
-            with ui.row().classes("items-center gap-3 w-full"):
-                name_input = ui.input("Profile name",
-                                      on_change=lambda e: meta("name", e.value)).props(
-                                          "outlined dense").classes("flex-grow")
-                repeat_input = ui.number("Repeats", min=1, max=100, step=1,
-                                         on_change=lambda e: meta(
-                                             "repeat_count", e.value)).props(
-                                                 "outlined dense").style("width:135px")
-            description_input = ui.textarea(
-                "Profile description",
-                on_change=lambda e: meta("description", e.value)
-            ).props("outlined dense").classes("w-full")
-            ui.label("Choose a row, then edit grid cells or reorder with the buttons. "
-                     "Outputs use ON / OFF / UNCHANGED; other outputs use, for example, "
-                     "2=ON;3=OFF. Gradients may be blank (null).").classes(
-                         "text-xs text-grey-7")
-            grid = ui.aggrid({
-                "columnDefs": columns,
-                "rowData": [],
-                "defaultColDef": {"resizable": True, "sortable": False},
-                "singleClickEdit": True,
-                "stopEditingWhenCellsLoseFocus": True,
-            }).classes("w-full").style("height:355px")
-            grid.on("cellClicked", grid_select)
-            grid.on("cellValueChanged", grid_edit)
-            with ui.row().classes("gap-2 flex-wrap"):
-                mutation_buttons = [
-                    ui.button("Add Step", on_click=lambda: change_step("add")),
-                    ui.button("Duplicate Step", on_click=lambda: change_step("duplicate")),
-                    ui.button("Move Up", on_click=lambda: change_step("up")),
-                    ui.button("Move Down", on_click=lambda: change_step("down")),
-                    ui.button("Delete Step", on_click=lambda: change_step("delete")),
-                    save_button,
-                ]
-                for button in mutation_buttons:
-                    button.props("outline no-caps")
-            provenance_label = ui.label("").classes("text-xs text-orange-9")
-            compatibility_label = ui.label("").classes("text-xs text-orange-9")
-        with ui.column().classes("panel gap-2"):
-            with ui.row().classes("panel-head"):
-                ui.label("Profile Run").classes("panel-heading")
-                with ui.row().classes("gap-2"):
-                    run_button = ui.button("Run Loaded Revision", icon="play_arrow",
-                                           on_click=start_run).props("no-caps")
-                    pause_button = ui.button(
-                        "Pause", icon="pause",
-                        on_click=lambda: run_action(
-                            "Run paused", threaded(execution.pause)),
-                    ).props("outline no-caps")
-                    resume_button = ui.button(
-                        "Resume", icon="play_circle",
-                        on_click=lambda: run_action(
-                            "Run resumed", threaded(execution.resume)),
-                    ).props("outline no-caps")
-                    stop_run_button = ui.button(
-                        "Stop Run", icon="stop",
-                        on_click=lambda: run_action(
-                            "STOP requested", threaded(execution.cancel)),
-                    ).props("no-caps color=negative")
-            run_mode_label = ui.label("").classes("text-xs text-orange-9")
-            with ui.row().classes("items-center gap-2 flex-wrap"):
-                stop_confirm_button = ui.button(
-                    "Confirm STOP Procedure", icon="health_and_safety",
-                    on_click=lambda: run_action(
-                        "Physical STOP procedure confirmed",
-                        threaded(execution.confirm_physical_stop_procedure)),
-                ).props("outline no-caps")
-                stop_confirm_label = ui.label("").classes("text-xs text-grey-7")
-            stop_confirm_button.set_visibility(False)
-            stop_confirm_label.set_visibility(False)
-            run_state_label = ui.label("").classes("text-sm")
-            run_detail_label = ui.label("").classes("text-xs text-grey-7")
-            ui.label("The run belongs to the server: closing this page does not stop it. "
-                     "Pause only suspends qualification; the chamber keeps its setpoint. "
-                     "Stop Run ends the run with a verified STOP. Web STOP is not an "
-                     "emergency stop.").classes("text-xs text-grey-7")
-            run_events = ui.table(
-                columns=[{"name": key, "label": label, "field": key, "align": "left"}
-                         for key, label in (("sequence", "#"), ("kind", "Event"),
-                                            ("state", "State"), ("step", "Step"),
-                                            ("temperature", "°C"), ("detail", "Detail"))],
-                rows=[], row_key="sequence",
-            ).props("dense flat").classes("w-full").style("max-height:260px")
-        with ui.column().classes("panel gap-2"):
-            ui.label("Immutable Revision History").classes("panel-heading")
-            with ui.row().classes("items-center gap-2"):
-                version_input = ui.number("Revision #", min=1, step=1,
-                                          value=1).props("outlined dense").style(
-                                              "width:135px")
-                ui.button("View Revision", on_click=browse_revision).props(
-                    "outline no-caps")
-                ui.button("Restore Historical as Draft", on_click=restore).props(
-                    "outline no-caps")
-            ui.label("Historical revisions cannot be edited or replaced. Restoring "
-                     "creates a new head only after Save and optimistic revision check."
-                     ).classes("text-xs text-grey-7")
-        with ui.column().classes("panel gap-2"):
-            ui.label("Import / Export").classes("panel-heading")
-            with ui.row().classes("gap-2 flex-wrap"):
-                import_button = ui.button("Import CSV / ZIP", icon="upload",
-                          on_click=import_dialog.open).props("outline no-caps")
-                ui.button("Download ZIP (lossless)", icon="archive",
-                          on_click=lambda: export_file("zip")).props("outline no-caps")
-                ui.button("Canonical CSV", icon="download",
-                          on_click=lambda: export_file("csv")).props("outline no-caps")
-                ui.button("Spreadsheet-safe CSV", icon="table_view",
-                          on_click=lambda: export_file("spreadsheet_csv")).props(
-                              "outline no-caps")
-            ui.label("CSV loses legacy original and legacy ramp provenance. "
-                     "Spreadsheet-safe CSV escapes formula-like notes and is not "
-                     "byte-identical to machine CSV. ZIP is archival.").classes(
-                         "text-xs text-grey-7")
+        with ui.row().classes("pf-intro items-center no-wrap w-full"):
+            ui.label("Persistent Profiles / Revisions").classes("pf-page-title")
+            ui.label(mode_text).classes(
+                "pf-mode " + ("sim" if profile_execution_is_simulation(service.chamber_id)
+                              else "hw"))
+            ui.label("Profiles are saved on the server. Editing never starts or controls "
+                     "the physical chamber.").classes("pf-intro-note")
+        with ui.element("div").classes("pf-layout"):
+            # ---------------- main column: edit, preview, run ----------------
+            with ui.column().classes("pf-main gap-3"):
+                with ui.column().classes("panel gap-2"):
+                    with ui.row().classes("panel-head"):
+                        panel_title("edit_note", "Profile Editor")
+                        with ui.row().classes("gap-2"):
+                            duplicate_button = ui.button(
+                                "Duplicate Profile", icon="content_copy",
+                                on_click=duplicate).props("outline no-caps dense")
+                            save_button = ui.button("Save Revision", icon="save",
+                                                    on_click=save).props(
+                                                        "unelevated no-caps dense")
+                    status_label = ui.label("").classes("pf-status")
+                    conflict_label = ui.label("").classes("text-sm text-negative")
+                    with ui.row().classes("items-start gap-2 w-full no-wrap"):
+                        name_input = ui.input(
+                            "Profile name",
+                            on_change=lambda e: meta("name", e.value)).props(
+                                "outlined dense").classes("flex-grow")
+                        repeat_input = ui.number(
+                            "Repeats", min=1, max=100, step=1,
+                            on_change=lambda e: meta("repeat_count", e.value)).props(
+                                "outlined dense").style("width:110px")
+                    description_input = ui.textarea(
+                        "Profile description",
+                        on_change=lambda e: meta("description", e.value)
+                    ).props("outlined dense autogrow rows=1").classes("w-full")
+                    # Preview: what the chamber temperature will roughly do.
+                    with ui.row().classes("pf-preview-head items-center w-full"):
+                        ui.label("Temperature preview").classes("section-title")
+                        preview_summary = ui.label("").classes("pf-preview-summary")
+                    preview_chart = ui.echart({
+                        "animation": False,
+                        "grid": {"left": 46, "right": 14, "top": 12, "bottom": 30},
+                        "tooltip": {"trigger": "axis"},
+                        "xAxis": {"type": "value", "name": "min", "nameGap": 4,
+                                  "axisLabel": {"fontSize": 10}},
+                        "yAxis": {"type": "value", "name": "°C", "scale": True,
+                                  "axisLabel": {"fontSize": 10},
+                                  "splitLine": {"lineStyle": {"color": "#e8edf2"}}},
+                        "series": [{"name": "Target", "type": "line", "symbol": "circle",
+                                    "symbolSize": 5, "data": [],
+                                    "lineStyle": {"width": 2, "color": "#2379c6"},
+                                    "areaStyle": {"color": "#2379c61a"}}],
+                    }).classes("pf-preview")
+                    # Steps: toolbar above the grid, help text next to it.
+                    with ui.row().classes("pf-steps-head items-center w-full"):
+                        ui.label("Steps").classes("section-title")
+                        with ui.row().classes("gap-1 flex-wrap"):
+                            mutation_buttons = [
+                                ui.button("Add Step", icon="add",
+                                          on_click=lambda: change_step("add")),
+                                ui.button("Duplicate Step", icon="content_copy",
+                                          on_click=lambda: change_step("duplicate")),
+                                ui.button("Move Up", icon="arrow_upward",
+                                          on_click=lambda: change_step("up")),
+                                ui.button("Move Down", icon="arrow_downward",
+                                          on_click=lambda: change_step("down")),
+                                ui.button("Delete Step", icon="delete_outline",
+                                          on_click=lambda: change_step("delete")),
+                            ]
+                            for button in mutation_buttons:
+                                button.props("flat dense no-caps size=sm").classes(
+                                    "pf-step-button")
+                            mutation_buttons.append(save_button)
+                    grid = ui.aggrid({
+                        "columnDefs": columns,
+                        "rowData": [],
+                        "defaultColDef": {"resizable": True, "sortable": False},
+                        "singleClickEdit": True,
+                        "stopEditingWhenCellsLoseFocus": True,
+                        "rowSelection": "single",
+                    }).classes("w-full pf-grid").style("height:160px")
+                    grid.on("cellClicked", grid_select)
+                    grid.on("cellValueChanged", grid_edit)
+                    ui.label("Choose a row, then edit grid cells or reorder with the buttons. "
+                             "Outputs use ON / OFF / UNCHANGED; other outputs use, for "
+                             "example, 2=ON;3=OFF. Gradients may be blank (null).").classes(
+                                 "pf-hint")
+                    provenance_label = ui.label("").classes("pf-hint")
+                    compatibility_label = ui.label("").classes("pf-warn")
+
+                with ui.column().classes("panel gap-2"):
+                    with ui.row().classes("panel-head"):
+                        panel_title("play_circle_outline", "Profile Run")
+                        with ui.row().classes("gap-1"):
+                            run_button = ui.button("Run Loaded Revision", icon="play_arrow",
+                                                   on_click=start_run).props(
+                                                       "unelevated no-caps dense")
+                            pause_button = ui.button(
+                                "Pause", icon="pause",
+                                on_click=lambda: run_action(
+                                    "Run paused", threaded(execution.pause)),
+                            ).props("outline no-caps dense")
+                            resume_button = ui.button(
+                                "Resume", icon="play_circle",
+                                on_click=lambda: run_action(
+                                    "Run resumed", threaded(execution.resume)),
+                            ).props("outline no-caps dense")
+                            stop_run_button = ui.button(
+                                "Stop Run", icon="stop",
+                                on_click=lambda: run_action(
+                                    "STOP requested", threaded(execution.cancel)),
+                            ).props("unelevated no-caps dense color=negative")
+                    with ui.column().classes("pf-run-state gap-0 w-full"):
+                        run_state_label = ui.label("").classes("pf-run-main")
+                        run_detail_label = ui.label("").classes("pf-hint")
+                        run_mode_label = ui.label("").classes("pf-warn")
+                    with ui.row().classes("items-center gap-2 flex-wrap"):
+                        stop_confirm_button = ui.button(
+                            "Confirm STOP Procedure", icon="health_and_safety",
+                            on_click=lambda: run_action(
+                                "Physical STOP procedure confirmed",
+                                threaded(execution.confirm_physical_stop_procedure)),
+                        ).props("outline no-caps dense")
+                        stop_confirm_label = ui.label("").classes("pf-hint")
+                    stop_confirm_button.set_visibility(False)
+                    stop_confirm_label.set_visibility(False)
+                    run_events = ui.table(
+                        columns=[{"name": key, "label": label, "field": key, "align": "left"}
+                                 for key, label in (("sequence", "#"), ("kind", "Event"),
+                                                    ("state", "State"), ("step", "Step"),
+                                                    ("temperature", "°C"),
+                                                    ("detail", "Detail"))],
+                        rows=[], row_key="sequence",
+                    ).props("dense flat hide-no-data").classes("w-full pf-events")
+                    ui.label("The run belongs to the server: closing this page does not stop "
+                             "it. Pause only suspends qualification; the chamber keeps its "
+                             "setpoint. Stop Run ends the run with a verified STOP. Web STOP "
+                             "is not an emergency stop.").classes("pf-hint")
+
+            # ---------------- side column: library, history, files ----------------
+            with ui.column().classes("pf-side gap-3"):
+                with ui.column().classes("panel gap-2"):
+                    panel_title("folder_open", "Profile Library")
+                    profile_select = ui.select({}, label="Saved profiles",
+                                               with_input=True).props(
+                                                   "outlined dense").classes("w-full")
+                    with ui.row().classes("gap-1 w-full no-wrap"):
+                        ui.button("Load", icon="folder_open", on_click=load_profile).props(
+                            "unelevated no-caps dense").classes("flex-grow").mark(
+                                "load-profile")
+                        new_button = ui.button("New", icon="add", on_click=new_profile).props(
+                            "outline no-caps dense").classes("flex-grow")
+                        discard_button = ui.button("Discard Edits", icon="undo",
+                                                   on_click=discard).props(
+                                                       "outline no-caps dense").classes(
+                                                           "flex-grow")
+                    with ui.row().classes("items-center gap-1 w-full no-wrap"):
+                        ui.button("Previous 100", on_click=lambda: paginate(-1)).props(
+                            "flat dense no-caps size=sm")
+                        ui.button("Next 100", on_click=lambda: paginate(1)).props(
+                            "flat dense no-caps size=sm")
+                        count_label = ui.label("").classes("pf-hint")
+
+                with ui.column().classes("panel gap-2"):
+                    panel_title("history", "Immutable Revision History")
+                    with ui.row().classes("items-center gap-1 w-full no-wrap"):
+                        version_input = ui.number("Revision #", min=1, step=1,
+                                                  value=1).props("outlined dense").style(
+                                                      "width:100px")
+                        ui.button("View Revision", on_click=browse_revision).props(
+                            "outline dense no-caps")
+                    ui.button("Restore Historical as Draft", icon="restore",
+                              on_click=restore).props("flat dense no-caps")
+                    ui.label("Historical revisions cannot be edited or replaced. Restoring "
+                             "creates a new head only after Save and optimistic revision "
+                             "check.").classes("pf-hint")
+
+                with ui.column().classes("panel gap-2"):
+                    panel_title("import_export", "Import / Export")
+                    import_button = ui.button("Import CSV / ZIP", icon="upload",
+                                              on_click=import_dialog.open).props(
+                                                  "outline no-caps dense").classes("w-full")
+                    with ui.element("div").classes("pf-export-grid"):
+                        ui.button("Download ZIP (lossless)", icon="archive",
+                                  on_click=lambda: export_file("zip")).props(
+                                      "flat dense no-caps")
+                        ui.button("Canonical CSV", icon="download",
+                                  on_click=lambda: export_file("csv")).props(
+                                      "flat dense no-caps")
+                        ui.button("Spreadsheet-safe CSV", icon="table_view",
+                                  on_click=lambda: export_file("spreadsheet_csv")).props(
+                                      "flat dense no-caps")
+                    ui.label("CSV loses legacy original and legacy ramp provenance. "
+                             "Spreadsheet-safe CSV escapes formula-like notes and is not "
+                             "byte-identical to machine CSV. ZIP is archival.").classes(
+                                 "pf-hint")
+
+                with ui.column().classes("panel gap-2"):
+                    with ui.expansion().classes("pf-standards w-full").props(
+                            "dense header-class=pf-standards-head") as standards_panel:
+                        with standards_panel.add_slot("header"):
+                            with ui.row().classes("items-center gap-2 no-wrap"):
+                                ui.icon("science").classes("pf-title-icon")
+                                ui.label("Automotive Temperature Standards Library").classes(
+                                    "panel-heading")
+                        with ui.column().classes("gap-2 w-full"):
+                            ui.label(
+                                "86 researched standards · 60 extracted method variants. "
+                                "All research candidates are UNAPPROVED and blocked at "
+                                "execution. No profile is automatically added to the saved "
+                                "library."
+                            ).classes("pf-warn")
+                            standard_select = ui.select(
+                                {item.id: f"{item.standard} · {item.id}" for item in standards},
+                                label="Select standard / OEM", with_input=True,
+                                on_change=lambda _: select_standard(),
+                            ).props("outlined dense").classes("w-full")
+                            standard_detail = ui.label(
+                                "Choose a standard to inspect extracted test methods."
+                            ).classes("pf-hint")
+                            method_select = ui.select(
+                                {}, label="Select method / temperature profile",
+                                with_input=True, on_change=lambda _: select_method(),
+                            ).props("outlined dense").classes("w-full")
+                            method_detail = ui.label("No extracted method selected.").classes(
+                                "pf-warn")
+                            coverage_label = ui.label(
+                                "Chamber-reported limits are not a physical qualification. "
+                                "85% refers to temperature setpoints only, not test compliance."
+                            ).classes("pf-warn")
+                            with ui.element("div").classes("pf-form-grid"):
+                                partial_min = ui.number(
+                                    "ISO step Tmin °C (partial assessment)"
+                                ).props("outlined dense")
+                                partial_max = ui.number(
+                                    "ISO step Tmax °C (partial assessment)"
+                                ).props("outlined dense")
+                            ui.button(
+                                "Check partial (≥85%)", icon="fact_check",
+                                on_click=check_partial_coverage,
+                            ).props("outline dense no-caps")
+                            with ui.element("div").classes("pf-form-grid"):
+                                template_target = ui.number(
+                                    "Tmin / Tmax / severity °C (only if not fixed)"
+                                ).props("outlined dense")
+                                template_duration = ui.number(
+                                    "Dwell seconds (required for partial / IEC)", min=1
+                                ).props("outlined dense")
+                                template_tolerance = ui.number(
+                                    "DUT tolerance °C (required)", min=0.001
+                                ).props("outlined dense")
+                                template_stabilization = ui.number(
+                                    "DUT stabilization seconds (required)", min=1
+                                ).props("outlined dense")
+                                template_reach = ui.number(
+                                    "Reach watchdog seconds (required)", min=1
+                                ).props("outlined dense")
+                            make_candidate_button = ui.button(
+                                "Create unapproved research draft",
+                                icon="science", on_click=make_template_draft,
+                            ).props("outline dense no-caps")
+                            make_candidate_button.disable()
+                            ui.label(
+                                "PARTIALLY means >=85% of extracted temperature setpoint "
+                                "occurrences inside the application-reported envelope, NOT "
+                                "85% of a standard. Missing setpoints are omitted and "
+                                "recorded, not substituted. No DUT supply switching, "
+                                "controlled ramps, thermal shock or humidity. A complete OEM "
+                                "clause and physical facility qualification remain mandatory."
+                            ).classes("pf-hint")
     if not can_mutate:
         for button in (new_button, discard_button, duplicate_button, import_button):
             button.disable()

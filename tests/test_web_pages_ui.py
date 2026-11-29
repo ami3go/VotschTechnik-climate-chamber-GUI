@@ -193,13 +193,11 @@ async def test_recorded_runs_and_events_render_from_the_composition_journal(
     assert any(row["severity"] == "ERROR" for row in logs_table.rows)
 
 
-async def test_settings_tab_saves_chamber_connection_for_admin(
+async def test_settings_tab_shows_read_only_chamber_summary_for_admin(
     create_user: Callable[[], User], monkeypatch, tmp_path,
 ) -> None:
-    from nicegui import ui
-
+    """The legacy single-chamber form is retired; Settings only reports."""
     from chamber_web import main as application
-    from chamber_web.hil import chamber_settings
     from chamber_web.security import nicegui as security_ui
     from chamber_web.security.auth import SecurityStore
 
@@ -208,8 +206,6 @@ async def test_settings_tab_saves_chamber_connection_for_admin(
     monkeypatch.setattr(security_ui, "_store", store)
     monkeypatch.setattr(application._manual_service, "_security", store)
     monkeypatch.setattr(application._manual_service._authorized, "_security", store)
-    settings_file = tmp_path / "chamber_settings.json"
-    monkeypatch.setattr(chamber_settings, "settings_path", lambda: settings_file)
 
     user = create_user()
     await user.open("/login")
@@ -220,17 +216,9 @@ async def test_settings_tab_saves_chamber_connection_for_admin(
     await user.open("/settings")
     await user.should_see("Chamber Connection", retries=30)
     await user.should_see("Running: Simulator (no hardware)", retries=30)
-    user.find(ui.select).elements.pop().set_value("votsch")
-    user.find(kind=ui.input, content="Chamber ID").clear().type("lab-1")
-    user.find("IP address (private IPv4)").clear().type("192.168.10.20")
-    user.find("Expected serial number").clear().type("ABC123")
-    user.find(ui.checkbox).elements.pop().set_value(True)
-    user.find("Current administrator password (required to save)").type(
-        "StrongAdminPassword#1")
-    user.find("Save chamber settings").click()
-    await user.should_see("Restart the server to apply them", retries=30)
-    saved = chamber_settings.load_settings(settings_file)
-    assert (saved.chamber_type, saved.address, saved.expected_serial) == (
-        "votsch", "192.168.10.20", "ABC123")
-    # The running process is unchanged until restart.
+    await user.should_see("Open Chambers page", retries=30)
+    await user.should_not_see("Save chamber settings")
+    await user.should_not_see("Auto-detect chambers")
+    user.find("Open Chambers page").click()
+    await user.should_see("Chambers controlled by this server", retries=30)
     assert application.active_chamber_authorization()[0] is None
