@@ -144,6 +144,8 @@ class ProfileExecutionServiceTests(unittest.TestCase):
         self.assertIsNotNone(mine.target_c)
         self.assertTrue(mine.can_stop and mine.can_pause and not mine.can_start)
         self.assertTrue(all(row.kind != "SAMPLE" for row in mine.events))
+        self.assertIsNotNone(mine.step_elapsed_s)
+        self.assertGreaterEqual(mine.step_elapsed_s, 0.0)
         admin = self.service.view(self.admin.session)
         self.assertTrue(admin.can_stop)
         self.assertFalse(admin.can_pause)  # pause/resume stay with the run owner
@@ -158,6 +160,7 @@ class ProfileExecutionServiceTests(unittest.TestCase):
         final = self.service.view(self.operator.session)
         self.assertEqual(final.state, "CANCELLED")
         self.assertFalse(final.active or final.can_stop)
+        self.assertIsNone(final.step_elapsed_s)
         self.assertTrue(final.stop_latched)
         self.assertTrue(final.can_start)  # Explicit Run safely rechecks STOPPED
         with self.assertRaises(ChamberSafetyError):
@@ -310,3 +313,17 @@ class FakeSlewTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StepElapsedTests(unittest.TestCase):
+    def test_time_in_current_step_from_the_run_event_clock(self):
+        from types import SimpleNamespace as E
+        from chamber_web.services.profile_execution import _current_step_elapsed
+
+        events = [E(step_index=0, monotonic_elapsed_s=0.0),
+                  E(step_index=0, monotonic_elapsed_s=50.0),
+                  E(step_index=1, monotonic_elapsed_s=60.0),
+                  E(step_index=1, monotonic_elapsed_s=95.5)]
+        self.assertEqual(_current_step_elapsed(events, 1), 35.5)
+        self.assertIsNone(_current_step_elapsed(events, 2))
+        self.assertIsNone(_current_step_elapsed([], 0))

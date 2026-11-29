@@ -249,6 +249,43 @@ _LIBRARY_STARTING_VALUES: dict[str, dict[str, float]] = {
 }
 
 
+def _preview_step_spans(steps) -> list[tuple[float, float]]:
+    """(start, end) minutes of each enabled step on the preview time axis."""
+    spans: list[tuple[float, float]] = []
+    t = 0.0
+    previous: float | None = None
+    for step in steps:
+        if not step.enabled:
+            continue
+        start = t
+        target = float(step.target_temperature_c)
+        if previous is not None and target != previous:
+            gradient = (step.ramp_up_c_per_min if target > previous
+                        else step.ramp_down_c_per_min)
+            if gradient is not None and float(gradient) > 0:
+                t += abs(target - previous) / float(gradient)
+        t += (float(step.stabilize_s) + float(step.dwell_s)) / 60.0
+        spans.append((start, t))
+        previous = target
+    return spans
+
+
+def run_marker_minutes(steps, step: int, step_elapsed_s: float | None) -> float | None:
+    """Preview x position (minutes) of a running profile, or None.
+
+    ``step`` is the 1-based scheduled step (enabled steps x repeats). The
+    marker sits at the start of that step on the one-cycle preview plus the
+    time already spent in it, capped at the step's end, because the preview
+    does not model waiting to reach the target.
+    """
+    spans = _preview_step_spans(steps)
+    if not spans or step < 1:
+        return None
+    start, end = spans[(step - 1) % len(spans)]
+    spent = max(0.0, float(step_elapsed_s or 0.0)) / 60.0
+    return round(start + min(spent, end - start), 2)
+
+
 def profile_preview_points(steps) -> tuple[list[list[float]], float]:
     """Approximate temperature-over-time points for the editor preview.
 
@@ -407,10 +444,32 @@ def profiles_page() -> None:
         update_breadcrumb()
         show_warnings()
 
+    latest_run: dict = {"view": None}
+
+    def update_run_marker() -> None:
+        """Move the preview "Now" marker; driven every 10 s while a run is shown."""
+        view = latest_run["view"]
+        x = None
+        if (view is not None and view.active and draft.profile_id is not None and
+                view.profile_id == draft.profile_id and
+                view.revision == draft.viewed_revision and not draft.dirty):
+            x = run_marker_minutes(draft.profile.steps, view.step, view.step_elapsed_s)
+        if x is None:
+            data = []
+        else:
+            minutes = int((view.elapsed_s or 0) // 60)
+            label = f"Now · step {view.step}/{view.total_steps} · {minutes} min"
+            data = [{"name": label, "xAxis": x}]
+        mark = preview_chart.options["series"][0]["markLine"]
+        if mark["data"] != data:
+            mark["data"] = data
+            preview_chart.update()
+
     def update_preview() -> None:
         points, total_min = profile_preview_points(draft.profile.steps)
         preview_chart.options["series"][0]["data"] = points
         preview_chart.update()
+        update_run_marker()
         enabled = sum(1 for step in draft.profile.steps if step.enabled)
         hours, minutes = divmod(int(round(total_min)), 60)
         repeats = draft.profile.repeat_count or 1
@@ -1128,7 +1187,12 @@ def profiles_page() -> None:
             run_timer.deactivate()
             ui.navigate.to("/login")
             return
+        previous = latest_run["view"]
+        latest_run["view"] = view
         render_run(view)
+        # Show/hide at once when a run starts or ends; otherwise the 10 s timer moves it.
+        if previous is None or previous.active != view.active or previous.run_id != view.run_id:
+            update_run_marker()
 
     async def run_action(name: str, call) -> None:
         session, csrf = active_tokens()
@@ -1436,7 +1500,17 @@ def profiles_page() -> None:
                         "series": [{"name": "Target", "type": "line", "symbol": "circle",
                                     "symbolSize": 5, "data": [],
                                     "lineStyle": {"width": 2, "color": "#2379c6"},
-                                    "areaStyle": {"color": "#2379c61a"}}],
+                                    "areaStyle": {"color": "#2379c61a"},
+                                    # "Now" marker while this profile is running.
+                                    "markLine": {"silent": True, "symbol": "none",
+                                                 "animation": False, "data": [],
+                                                 "lineStyle": {"color": "#d14343",
+                                                               "type": "dashed",
+                                                               "width": 2},
+                                                 "label": {"formatter": "{b}",
+                                                           "position": "insideEndTop",
+                                                           "color": "#d14343",
+                                                           "fontSize": 10}}}],
                     }).classes("pf-preview")
                     # Steps: toolbar above the grid, help text next to it.
                     with ui.row().classes("pf-steps-head items-center w-full"):
@@ -1533,4 +1607,5 @@ def profiles_page() -> None:
     tree.update()
     populate()
     run_timer = ui.timer(1.0, refresh_run)
+    ui.timer(10.0, update_run_marker)
     refresh_run()
