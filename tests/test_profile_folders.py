@@ -142,5 +142,5 @@ def test_automotive_tree_groups_methods_by_category_and_standard():
     by_id, _ = index_nodes([root])
     assert by_id["method:S001:ISO-COLD-OP"]["badge"] == "ready"
     assert by_id["method:S001:ISO-STEP"]["badge"] == "partial"
-    assert by_id["method:S001:ISO-CYCLE-SMALL"]["badge"] == "research"
+    assert by_id["method:S001:ISO-CYCLE-SMALL"]["badge"] == "parameters"
     assert sum(1 for key in by_id if key.startswith("std:")) == len(standard_templates())

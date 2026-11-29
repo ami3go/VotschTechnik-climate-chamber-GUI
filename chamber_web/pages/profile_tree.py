@@ -72,7 +72,7 @@ def method_status(method, partial_ids) -> tuple[str, str]:
         return "ready", "ok"
     if method.id in partial_ids:
         return "partial", "warn"
-    return "research", "muted"
+    return "parameters", "param"
 
 
 def automotive_nodes(standards, methods: dict, partial_ids) -> dict:
