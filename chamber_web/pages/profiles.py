@@ -20,8 +20,13 @@ from chamber_web.security.nicegui import (active_tokens, current_actor, get_secu
                                           require_authenticated_page,
                                           require_browser_permission)
 from chamber_web.domain.profile import MAX_BYTES, format_digital_outputs
+from chamber_web.persistence.profile_folders import ProfileFolderStore
 from chamber_web.persistence.profiles import (
     ProfileConflictError, ProfileNotFoundError, ProfileStore,
+)
+from chamber_web.pages.profile_tree import (
+    FOLDER_KINDS, LIB_LABEL, LIB_ROOT, AUTO_LABEL, automotive_nodes, folder_choices,
+    folder_node_id, index_nodes, library_nodes, node_path, profile_node_id,
 )
 from chamber_web.services.automotive_profile_templates import (
     candidate_draft, method_templates, standard_templates,
@@ -55,10 +60,20 @@ def _profile_store(path: str) -> ProfileStore:
     return ProfileStore(Path(path))
 
 
+def folder_database_path(profile_db: Path) -> Path:
+    """Folders live next to the profile database, in their own file."""
+    return profile_db.with_name(profile_db.stem + ".folders.sqlite3")
+
+
+@lru_cache(maxsize=4)
+def _folder_store(path: str) -> ProfileFolderStore:
+    return ProfileFolderStore(folder_database_path(Path(path)))
+
+
 @lru_cache(maxsize=64)
 def _editor_for(chamber_id: str, path: str) -> ProfileEditorService:
     # Profiles are stored per chamber_id in one shared, server-owned database.
-    return ProfileEditorService(_profile_store(path), chamber_id)
+    return ProfileEditorService(_profile_store(path), chamber_id, _folder_store(path))
 
 
 def get_profile_editor_service(chamber_id: str | None = None) -> ProfileEditorService:
@@ -76,6 +91,7 @@ def get_profile_editor_service(chamber_id: str | None = None) -> ProfileEditorSe
 def _clear_editor_cache() -> None:
     _editor_for.cache_clear()
     _profile_store.cache_clear()
+    _folder_store.cache_clear()
 
 
 get_profile_editor_service.cache_clear = _clear_editor_cache
@@ -259,6 +275,16 @@ def profile_preview_points(steps) -> tuple[list[list[float]], float]:
     return points, t
 
 
+
+_TREE_HEADER = r'''
+<div class="pf-node" :data-node="props.node.id" :title="props.node.label">
+  <q-icon :name="props.node.icon" size="18px" :class="'pf-node-icon ' + props.node.tone"/>
+  <span class="pf-node-label">{{ props.node.label }}</span>
+  <span v-if="props.node.badge" :class="'pf-badge ' + props.node.tone">{{ props.node.badge }}</span>
+</div>
+'''
+
+
 @ui.page("/profiles")
 def profiles_page() -> None:
     if not require_authenticated_page():
@@ -275,8 +301,16 @@ def profiles_page() -> None:
         require_browser_permission(Permission.PROFILE_EDIT, service.chamber_id)
     draft = service.new_draft()
     selected_step = 0
-    offset = 0
     columns = _grid_columns()
+    # Explorer state (page-local view state only; folders are server-owned).
+    selected_node: str | None = None
+    template_node: str | None = None      # tree node of a loaded library template
+    template_original: EditorDraft | None = None  # template as generated (for Discard)
+    target_folder: str | None = None      # library folder new profiles are saved into
+    current_method: str | None = None
+    pending_action = None
+    by_id: dict[str, dict] = {}
+    parent_of: dict[str, str] = {}
 
     def notice_error(exc: Exception) -> None:
         ui.notify(str(exc), color="negative", timeout=7000)
@@ -293,6 +327,23 @@ def profiles_page() -> None:
                                       else "no reported capability mismatches") +
             (" (more issues omitted)" if len(warnings) > 6 else "")
         )
+
+    def folder_path_labels(folder_id: str | None) -> list[str]:
+        if folder_id is None:
+            return [LIB_LABEL]
+        node = folder_node_id(folder_id)
+        return node_path(node, by_id, parent_of) if node in by_id else [LIB_LABEL]
+
+    def update_breadcrumb() -> None:
+        if draft.profile_id is not None and profile_node_id(draft.profile_id) in by_id:
+            parts = node_path(profile_node_id(draft.profile_id), by_id, parent_of)
+        elif service.is_library_template(draft) and template_node in by_id:
+            parts = node_path(template_node, by_id, parent_of)
+        elif draft.profile_id is not None:
+            parts = [LIB_LABEL, draft.profile.name]
+        else:
+            parts = [*folder_path_labels(target_folder), "New profile (unsaved)"]
+        breadcrumb.set_text(" › ".join(parts))
 
     def populate() -> None:
         nonlocal selected_step
@@ -332,6 +383,11 @@ def profiles_page() -> None:
             "Canonical v2 · null gradients and UNCHANGED outputs issue no request"
         )
         version_input.value = draft.viewed_revision or 1
+        history_label.set_text(
+            "Save the profile first to build a revision history." if draft.profile_id is None
+            else f"“{draft.profile.name}” · head revision {draft.expected_revision} · "
+                 f"viewing {draft.viewed_revision}")
+        update_breadcrumb()
         show_warnings()
 
     def update_preview() -> None:
@@ -347,52 +403,221 @@ def profiles_page() -> None:
             + (f" · × {repeats} repeats" if repeats > 1 else "")
             + " · ramps from set gradients; reach waits not included")
 
+    # ------------------------------ explorer tree ------------------------------
+    standards = standard_templates()
+    methods = {item.id: item for item in method_templates()}
+    standards_by_id = {item.id: item for item in standards}
+    automotive_root = automotive_nodes(standards, methods, PARTIAL_METHOD_IDS)
+
     def refresh_library() -> None:
+        """Rebuild the tree from the server-owned store; keeps expansion/selection."""
+        nonlocal by_id, parent_of, selected_node
         require_read()
-        profiles = service.profiles(limit=100, offset=offset)
-        choices = {
-            p.profile_id: f"{p.name} · rev {p.current_revision} · {p.updated_at_utc[:19]}"
-            for p in profiles
-        }
-        profile_select.options = choices
-        profile_select.update()
-        count_label.set_text(f"Saved profiles: {len(profiles)} on page · offset {offset}")
+        library_root = library_nodes(service.folders(), service.all_profiles(),
+                                     service.placements())
+        tree.props["nodes"] = [library_root, automotive_root]
+        by_id, parent_of = index_nodes(tree.props["nodes"])
+        if selected_node not in by_id:
+            selected_node = None
+            tree.deselect()
+        tree.update()
+        show_details()
+        update_breadcrumb()
 
-    def can_discard() -> bool:
-        if draft.dirty:
-            ui.notify("Unsaved changes. Save or click Discard Edits before switching.",
-                      color="warning")
-            return False
-        return True
-
-    def load_profile() -> None:
-        require_read()
-        nonlocal draft, selected_step
-        if not can_discard() or not profile_select.value:
+    def reveal(node_id: str) -> None:
+        """Select a node programmatically (no handlers) and open its parents."""
+        nonlocal selected_node, target_folder
+        if node_id not in by_id:
             return
+        ancestors, cursor = [], parent_of.get(node_id)
+        while cursor is not None:
+            ancestors.append(cursor)
+            cursor = parent_of.get(cursor)
+        tree.expand(ancestors)
+        tree.select(node_id)
+        selected_node = node_id
+        tree.update()
+        if selection_in_library():
+            target_folder = folder_of_selection()
+        show_details()
+
+    def folder_of_selection() -> str | None:
+        """Library folder implied by the tree selection (None = top level)."""
+        node = by_id.get(selected_node or "")
+        if node is None:
+            return None
+        if node["kind"] == "folder":
+            return node["id"].split(":", 1)[1]
+        if node["kind"] == "profile":
+            return service.placements().get(node["id"].split(":", 1)[1])
+        return None
+
+    def selection_in_library() -> bool:
+        node = by_id.get(selected_node or "")
+        return node is not None and node["kind"] in ("lib-root", "folder", "profile")
+
+    def tree_selected(event) -> None:
+        nonlocal selected_node, target_folder
+        require_read()
+        if event.value is None:
+            return
+        selected_node = str(event.value)
+        node = by_id.get(selected_node)
+        if node is None:
+            return
+        if node["kind"] in FOLDER_KINDS:
+            tree.expand([selected_node])  # one click opens a folder
+            tree.update()
+        if selection_in_library():
+            target_folder = folder_of_selection()
+            if draft.profile_id is None and not service.is_library_template(draft):
+                update_breadcrumb()
+        show_details()
+
+    def tree_double_clicked(event) -> None:
+        nonlocal selected_node
+        require_read()
+        node_id = event.args if isinstance(event.args, str) else None
+        if node_id not in by_id:
+            return
+        if selected_node != node_id:
+            reveal(node_id)
+        if by_id[node_id]["kind"] in ("profile", "method"):
+            load_selected()
+
+    def show_details() -> None:
+        nonlocal current_method
+        node = by_id.get(selected_node or "")
+        kind = node["kind"] if node else None
+        profile_box.set_visibility(kind == "profile")
+        template_box.set_visibility(kind == "method")
+        folder_ops_enabled = can_mutate and kind in ("lib-root", "folder", "profile")
+        for button, allowed in ((new_folder_button, folder_ops_enabled),
+                                (rename_button, can_mutate and kind == "folder"),
+                                (move_button, can_mutate and kind in ("folder", "profile")),
+                                (delete_folder_button, can_mutate and kind == "folder")):
+            button.enable() if allowed else button.disable()
+        if node is None:
+            details_title.set_text("Nothing selected")
+            details_text.set_text(
+                "Click a folder to open it; double-click a profile or a library method "
+                "to load it into the editor. "
+                f"{AUTO_LABEL}: {len(standards)} researched standards · "
+                f"{len(methods)} extracted method variants. Library templates themselves "
+                "never run: save one under your own name to get a regular profile you can "
+                "change and run — temperature steps only, not a qualified standard test.")
+            return
+        details_title.set_text(" › ".join(node_path(node["id"], by_id, parent_of)))
+        if kind in ("lib-root", "folder"):
+            count = len([c for c in node.get("children", ()) if c["kind"] == "profile"])
+            subs = len([c for c in node.get("children", ()) if c["kind"] == "folder"])
+            details_text.set_text(
+                f"{subs} folder{'s' if subs != 1 else ''} · {count} profile"
+                f"{'s' if count != 1 else ''} here. New profiles and Save as… copies are "
+                "saved into the selected folder. Use the folder buttons above the tree to "
+                "organise tests by OEM, project or campaign.")
+        elif kind == "profile":
+            profile_id = node["id"].split(":", 1)[1]
+            details_text.set_text(f"Saved profile · {node['badge']} · ID {profile_id}. "
+                                  "Double-click or Load into editor to see every step.")
+        elif kind == "auto-root":
+            details_text.set_text(
+                f"{len(standards)} researched standards · {len(methods)} extracted method "
+                "variants, grouped by category and standard. Pick a method and load it into "
+                "the editor to see every step. Save it under your own name to get a regular "
+                "profile you can change and run. Library templates themselves never run, and "
+                "a saved profile is temperature steps only — not a qualified standard test.")
+        elif kind == "category":
+            details_text.set_text(f"{node['badge']} standards in this category.")
+        elif kind == "standard":
+            record = standards_by_id.get(node["id"].split(":", 1)[1])
+            details_text.set_text(
+                f"{record.standard}: {record.test_family}. Extraction: "
+                f"{record.extraction_state}. Source: {record.source_url}. {record.comment}"
+                if record else "")
+        elif kind == "method":
+            method_id = node["id"].split(":")[-1]
+            details_text.set_text("")
+            if current_method != method_id:
+                current_method = method_id
+                select_method()
+
+    def guard_discard(action, what: str) -> None:
+        """Run ``action`` now, or after the operator confirms dropping unsaved edits."""
+        nonlocal pending_action
+        if not draft.dirty:
+            action()
+            return
+        pending_action = action
+        discard_question.set_text(
+            f"The editor has unsaved changes to “{draft.profile.name}”. "
+            f"Discard them and {what}?")
+        discard_dialog.open()
+
+    def confirm_discard() -> None:
+        nonlocal pending_action
+        action, pending_action = pending_action, None
+        discard_dialog.close()
+        if action is not None:
+            action()
+
+    def load_selected() -> None:
+        require_read()
+        node = by_id.get(selected_node or "")
+        if node is None:
+            return
+        if node["kind"] == "profile":
+            profile_id = node["id"].split(":", 1)[1]
+            guard_discard(lambda: open_saved(profile_id), "load the selected profile")
+        elif node["kind"] == "method":
+            if not can_mutate:
+                ui.notify("Viewers can inspect library methods but not load templates",
+                          color="warning")
+                return
+            guard_discard(make_template_draft, "load the library template")
+
+    def open_saved(profile_id: str) -> None:
+        require_read()
+        nonlocal draft, selected_step, template_node, target_folder
         try:
-            draft = service.open(str(profile_select.value))
+            draft = service.open(profile_id)
             selected_step = 0
+            template_node = None
+            target_folder = service.placements().get(profile_id)
             populate()
             ui.notify("Loaded latest persisted revision", color="positive")
         except (ValueError, ProfileNotFoundError) as exc:
             notice_error(exc)
 
+    def can_discard() -> bool:
+        if draft.dirty:
+            ui.notify("Unsaved changes. Save or click Discard before switching.",
+                      color="warning")
+            return False
+        return True
+
     def new_profile() -> None:
         require_edit()
-        nonlocal draft, selected_step
-        if not can_discard():
-            return
-        draft = service.new_draft()
-        selected_step = 0
-        populate()
+
+        def start_new() -> None:
+            nonlocal draft, selected_step, template_node, target_folder
+            draft = service.new_draft()
+            selected_step = 0
+            template_node = None
+            target_folder = folder_of_selection() if selection_in_library() else None
+            populate()
+        guard_discard(start_new, "start a new profile")
 
     def discard() -> None:
         require_edit()
         nonlocal draft, selected_step
         try:
-            draft = (service.open(draft.profile_id) if draft.profile_id
-                     else service.new_draft())
+            if draft.profile_id:
+                draft = service.open(draft.profile_id)
+            elif service.is_library_template(draft) and template_original is not None:
+                draft = template_original
+            else:
+                draft = service.new_draft()
             selected_step = 0
             populate()
             ui.notify("Unsaved edits discarded", color="info")
@@ -452,6 +677,15 @@ def profiles_page() -> None:
         except ValueError as exc:
             notice_error(exc)
 
+    def after_saved(message: str) -> None:
+        nonlocal template_node, target_folder
+        template_node = None
+        target_folder = service.placements().get(draft.profile_id)
+        refresh_library()
+        reveal(profile_node_id(draft.profile_id))
+        populate()
+        ui.notify(message, color="positive")
+
     def save() -> None:
         require_edit()
         nonlocal draft
@@ -459,11 +693,9 @@ def profiles_page() -> None:
             open_save_as()  # a library template becomes yours only under a new name
             return
         try:
-            draft = service.save(draft)
-            populate()
-            refresh_library()
-            profile_select.value = draft.profile_id
-            ui.notify("Saved immutable revision " + str(draft.viewed_revision), color="positive")
+            draft = service.save(draft, folder_id=target_folder if draft.profile_id is None
+                                 else None)
+            after_saved("Saved immutable revision " + str(draft.viewed_revision))
         except ProfileConflictError:
             conflict_label.set_text(
                 "CONFLICT: another browser saved a newer revision. Your draft is preserved. "
@@ -478,6 +710,9 @@ def profiles_page() -> None:
         require_edit()
         library = service.is_library_template(draft)
         save_as_name.value = "" if library else (draft.profile.name[:153] + " (Copy)")[:160]
+        save_as_folder.options = folder_choices(service.folders())
+        save_as_folder.value = target_folder if target_folder in save_as_folder.options else ""
+        save_as_folder.update()
         save_as_note.set_text(
             "This library template is loaded into the editor. Saving it under your own "
             "name creates a regular profile you can edit and run; the library template "
@@ -490,27 +725,21 @@ def profiles_page() -> None:
         require_edit()
         nonlocal draft
         try:
-            draft = service.save_as(draft, save_as_name.value)
-        except (ValueError, ProfileNotFoundError) as exc:
+            draft = service.save_as(draft, save_as_name.value,
+                                    folder_id=save_as_folder.value or None)
+        except (ValueError, LookupError) as exc:
             notice_error(exc)
             return
         save_as_dialog.close()
-        populate()
-        refresh_library()
-        profile_select.value = draft.profile_id
-        ui.notify(f"Saved as new profile “{draft.profile.name}” (revision 1)",
-                  color="positive")
+        after_saved(f"Saved as new profile “{draft.profile.name}” (revision 1)")
 
     def duplicate() -> None:
         require_edit()
         nonlocal draft
         try:
             draft = service.duplicate(draft)
-            populate()
-            refresh_library()
-            profile_select.value = draft.profile_id
-            ui.notify("Saved a distinct profile identity", color="positive")
-        except (ValueError, ProfileNotFoundError) as exc:
+            after_saved("Saved a distinct profile identity")
+        except (ValueError, LookupError) as exc:
             notice_error(exc)
 
     def browse_revision() -> None:
@@ -547,48 +776,108 @@ def profiles_page() -> None:
 
     async def import_file(event) -> None:
         require_edit()
-        nonlocal draft, selected_step
+        nonlocal draft, selected_step, template_node
         if not can_discard():
             return
         try:
             data = await event.file.read()
             filename = event.file.name
             require_edit()  # Revalidate after await: session may be revoked mid-upload.
+            folder = folder_of_selection() if selection_in_library() else target_folder
             draft = service.import_file(
-                data, filename=filename, legacy_reach_timeout_s=legacy_timeout.value
+                data, filename=filename, legacy_reach_timeout_s=legacy_timeout.value,
+                folder_id=folder,
             )
             selected_step = 0
-            populate()
-            refresh_library()
-            profile_select.value = draft.profile_id
             import_dialog.close()
-            ui.notify("Imported and saved revision 1", color="positive")
+            after_saved("Imported and saved revision 1")
         except DuplicateProfileError as exc:
             ui.notify("Duplicate skipped: " + exc.header.profile_id, color="warning")
         except (ValueError, TypeError, UnicodeError, OSError) as exc:
             notice_error(exc)
 
-    # Built-in method catalogue: read-only until an operator explicitly
-    # requests one of the few schema-representable research candidates.
-    standards = standard_templates()
-    methods = {item.id: item for item in method_templates()}
+    # ------------------------------ folder actions ------------------------------
+    folder_action = {"mode": None}
 
-    def select_standard() -> None:
-        require_read()
-        record = next((s for s in standards if s.id == standard_select.value), None)
-        method_select.options = (
-            {item_id: f"{item_id} · {methods[item_id].method}"
-             for item_id in record.method_ids} if record else {}
-        )
-        method_select.value = None
-        method_select.update()
-        standard_detail.set_text(
-            f"{record.standard}: {record.test_family}. "
-            f"Extraction: {record.extraction_state}. "
-            f"Source: {record.source_url}. {record.comment}"
-            if record else "Choose a standard to inspect extracted test methods.")
-        select_method()
+    def open_folder_dialog(mode: str) -> None:
+        require_edit()
+        node = by_id.get(selected_node or "")
+        folder_action["mode"] = mode
+        folder_dialog_input.set_visibility(mode in ("new", "rename"))
+        folder_dialog_target.set_visibility(mode == "move")
+        if mode == "new":
+            parent = folder_of_selection() if selection_in_library() else None
+            folder_action["parent"] = parent
+            folder_dialog_title.set_text("New folder")
+            folder_dialog_note.set_text("Create in: " + " › ".join(folder_path_labels(parent)))
+            folder_dialog_input.value = ""
+            folder_dialog_button.set_text("Create folder")
+        elif mode == "rename" and node and node["kind"] == "folder":
+            folder_dialog_title.set_text("Rename folder")
+            folder_dialog_note.set_text(" › ".join(node_path(node["id"], by_id, parent_of)))
+            folder_dialog_input.value = node["label"]
+            folder_dialog_button.set_text("Rename")
+        elif mode == "move" and node and node["kind"] in ("folder", "profile"):
+            own = node["id"].split(":", 1)[1] if node["kind"] == "folder" else None
+            folder_dialog_title.set_text("Move to folder")
+            folder_dialog_note.set_text(f"Move “{node['label']}” to:")
+            folder_dialog_target.options = folder_choices(service.folders(),
+                                                          exclude_subtree_of=own)
+            current = (parent_of.get(node["id"], LIB_ROOT))
+            folder_dialog_target.value = (current.split(":", 1)[1]
+                                          if current.startswith("folder:") else "")
+            folder_dialog_target.update()
+            folder_dialog_button.set_text("Move")
+        elif mode == "delete" and node and node["kind"] == "folder":
+            folder_dialog_title.set_text("Delete folder")
+            folder_dialog_note.set_text(
+                f"Delete the empty folder “{node['label']}”? Only empty folders can be "
+                "deleted; profiles are never deleted from here.")
+            folder_dialog_button.set_text("Delete folder")
+        else:
+            return
+        folder_dialog.open()
 
+    def apply_folder_action() -> None:
+        require_edit()
+        nonlocal target_folder
+        mode = folder_action["mode"]
+        node = by_id.get(selected_node or "")
+        try:
+            if mode == "new":
+                folder = service.create_folder(folder_dialog_input.value,
+                                               folder_action.get("parent"))
+                message, focus = f"Folder “{folder.name}” created", folder_node_id(folder.folder_id)
+            elif mode == "rename" and node:
+                folder = service.rename_folder(node["id"].split(":", 1)[1],
+                                               folder_dialog_input.value)
+                message, focus = f"Folder renamed to “{folder.name}”", node["id"]
+            elif mode == "move" and node:
+                item_id = node["id"].split(":", 1)[1]
+                target = folder_dialog_target.value or None
+                if node["kind"] == "folder":
+                    service.move_folder(item_id, target)
+                else:
+                    service.move_profile(item_id, target)
+                    if draft.profile_id == item_id:
+                        target_folder = target
+                message, focus = f"Moved “{node['label']}”", node["id"]
+            elif mode == "delete" and node:
+                service.delete_folder(node["id"].split(":", 1)[1])
+                message, focus = f"Folder “{node['label']}” deleted", parent_of.get(node["id"])
+            else:
+                return
+        except (ValueError, LookupError) as exc:
+            notice_error(exc)
+            return
+        folder_dialog.close()
+        refresh_library()
+        if focus:
+            reveal(focus)
+        update_breadcrumb()
+        ui.notify(message, color="positive")
+
+    # -------------------------- automotive library --------------------------
     def _reported_caps():
         # No physical I/O. This is an application-reported capability envelope,
         # NOT a certification of the real Vötsch chamber.
@@ -600,7 +889,7 @@ def profiles_page() -> None:
 
     def check_partial_coverage() -> None:
         require_read()
-        method_id = method_select.value
+        method_id = current_method
         if method_id not in PARTIAL_METHOD_IDS:
             coverage_label.set_text(
                 "Only eligible multi-step temperature methods can be assessed; "
@@ -629,7 +918,7 @@ def profiles_page() -> None:
 
     def select_method() -> None:
         require_read()
-        candidate = methods.get(method_select.value)
+        candidate = methods.get(current_method)
         make_candidate_button.disable()  # Never carry eligibility across selections.
         if candidate is None:
             method_detail.set_text(
@@ -638,6 +927,8 @@ def profiles_page() -> None:
             coverage_label.set_text("")
             return
         partial = candidate.id in PARTIAL_METHOD_IDS
+        template_form.set_visibility(candidate.can_make_draft or partial)
+        partial_form.set_visibility(partial)
         if candidate.can_make_draft or partial:
             # Editable starting values so a template loads in one click; every
             # value then appears in the editor grid for review before saving.
@@ -674,15 +965,13 @@ def profiles_page() -> None:
 
     def make_template_draft() -> None:
         require_edit()
-        nonlocal draft, selected_step
-        if not can_discard():
-            return
+        nonlocal draft, selected_step, template_node, template_original
         try:
-            method = methods.get(method_select.value)
+            method = methods.get(current_method)
             if method is None:
                 raise ValueError("Select an extracted method first")
             if method.can_make_draft:
-                draft = candidate_draft(
+                new = candidate_draft(
                     method.id,
                     target_c=template_target.value,
                     dwell_s=template_duration.value,
@@ -692,7 +981,7 @@ def profiles_page() -> None:
                 )
             elif method.id in PARTIAL_METHOD_IDS:
                 # Fail closed on current reported limits and all missing inputs.
-                draft = partial_candidate_draft(
+                new = partial_candidate_draft(
                     method.id, _reported_caps(),
                     tmin_c=partial_min.value,
                     tmax_c=partial_max.value,
@@ -703,21 +992,15 @@ def profiles_page() -> None:
                 )
             else:
                 raise ValueError("This method is research-only; no draft generator")
+            draft = template_original = new
             selected_step = 0
+            template_node = selected_node
             populate()
             ui.notify("Library template loaded into the editor. Review every step, "
                       "change what you need, then Save as new profile to run it.",
                       color="info", timeout=7000)
-            ui.run_javascript("document.getElementById('profile-editor')"
-                              "?.scrollIntoView({behavior:'smooth',block:'start'})")
         except (ValueError, TypeError) as exc:
             notice_error(exc)
-
-    def paginate(delta: int) -> None:
-        require_read()
-        nonlocal offset
-        offset = max(0, offset + 100 * delta)
-        refresh_library()
 
     def render_run(view: RunView) -> None:
         from chamber_web.main import profile_execution_lab
@@ -837,22 +1120,60 @@ def profiles_page() -> None:
         save_as_note = ui.label("").classes("text-sm text-grey-8")
         save_as_name = ui.input("New profile name").props(
             "outlined dense autofocus maxlength=160").classes("w-full")
+        save_as_folder = ui.select({"": LIB_LABEL + " (top level)"}, value="",
+                                   label="Save in folder").props(
+                                       "outlined dense").classes("w-full")
         with ui.row().classes("gap-2 justify-end w-full"):
             ui.button("Cancel", on_click=save_as_dialog.close).props("flat no-caps")
             ui.button("Save as new profile", icon="save", on_click=save_as).props(
                 "unelevated no-caps").mark("save-as-confirm")
+    with ui.dialog() as discard_dialog, ui.card().style("max-width:440px"):
+        ui.label("Unsaved changes").classes("panel-heading")
+        discard_question = ui.label("").classes("text-sm")
+        with ui.row().classes("gap-2 justify-end w-full"):
+            ui.button("Keep editing", on_click=discard_dialog.close).props("flat no-caps")
+            ui.button("Discard changes", icon="delete_sweep", on_click=confirm_discard).props(
+                "unelevated no-caps color=negative").mark("confirm-discard")
+    with ui.dialog() as folder_dialog, ui.card().classes("w-full").style("max-width:460px"):
+        folder_dialog_title = ui.label("").classes("panel-heading")
+        folder_dialog_note = ui.label("").classes("text-sm text-grey-8")
+        folder_dialog_input = ui.input("Folder name").props(
+            "outlined dense autofocus maxlength=80").classes("w-full")
+        folder_dialog_target = ui.select({}, label="Destination").props(
+            "outlined dense").classes("w-full")
+        with ui.row().classes("gap-2 justify-end w-full"):
+            ui.button("Cancel", on_click=folder_dialog.close).props("flat no-caps")
+            folder_dialog_button = ui.button("OK", on_click=apply_folder_action).props(
+                "unelevated no-caps").mark("folder-confirm")
     with ui.dialog() as import_dialog:
         with ui.card().classes("w-full").style("max-width:520px"):
             ui.label("Import canonical CSV / ZIP or legacy six-column CSV").classes(
                 "panel-heading")
             ui.label("Legacy CSV needs an explicit reach timeout. Its demo ramp is NOT a "
-                     "physical gradient. ZIP keeps legacy originals and provenance.").classes(
+                     "physical gradient. ZIP keeps legacy originals and provenance. The "
+                     "imported profile goes into the folder selected in the explorer.").classes(
                          "text-sm text-orange-9")
             legacy_timeout = ui.number("Legacy reach timeout (seconds)",
                                        min=1, max=2592000).props("outlined")
             ui.upload(on_upload=import_file, auto_upload=True,
                       max_file_size=2 * MAX_BYTES).props("accept=.csv,.zip").classes("w-full")
             ui.button("Close", on_click=import_dialog.close).props("flat")
+    with ui.dialog() as history_dialog, ui.card().classes("w-full").style("max-width:440px"):
+        ui.label("Immutable Revision History").classes("panel-heading")
+        history_label = ui.label("").classes("text-sm text-grey-8")
+        with ui.row().classes("items-center gap-2 w-full no-wrap"):
+            version_input = ui.number("Revision #", min=1, step=1,
+                                      value=1).props("outlined dense").style("width:110px")
+            ui.button("View Revision", icon="visibility", on_click=browse_revision).props(
+                "outline dense no-caps")
+        ui.button("Restore Historical as Draft", icon="restore",
+                  on_click=restore).props("flat dense no-caps")
+        ui.label("Historical revisions cannot be edited or replaced. Restoring "
+                 "creates a new head only after Save and optimistic revision "
+                 "check.").classes("pf-hint")
+        with ui.row().classes("justify-end w-full"):
+            ui.button("Close", on_click=history_dialog.close).props("flat no-caps")
+
     from chamber_web.main import get_dashboard_service
     from chamber_web.ui_pages import page_frame
     from chamber_web.main import profile_execution_is_simulation, profile_execution_lab
@@ -874,6 +1195,13 @@ def profiles_page() -> None:
             ui.icon(icon).classes("pf-title-icon")
             ui.label(text).classes("panel-heading")
 
+    def icon_button(icon: str, tip: str, handler):
+        button = ui.button(icon=icon, on_click=handler).props(
+            f'flat round dense size=sm aria-label="{tip}"').classes("pf-icon-button")
+        button.tooltip(tip)
+        button.mark(icon)
+        return button
+
     with page_frame("/profiles", get_dashboard_service(service.chamber_id), title="Profiles"):
         with ui.row().classes("pf-intro items-center no-wrap w-full"):
             ui.label("Persistent Profiles / Revisions").classes("pf-page-title")
@@ -883,21 +1211,144 @@ def profiles_page() -> None:
             ui.label("Profiles are saved on the server. Editing never starts or controls "
                      "the physical chamber.").classes("pf-intro-note")
         with ui.element("div").classes("pf-layout"):
-            # ---------------- main column: edit, preview, run ----------------
+            # ---------------- left column: test explorer ----------------
+            with ui.column().classes("pf-side gap-3"):
+                with ui.column().classes("panel gap-2 pf-explorer"):
+                    with ui.row().classes("panel-head"):
+                        panel_title("account_tree", "Tests")
+                        with ui.row().classes("gap-0 no-wrap"):
+                            new_folder_button = icon_button(
+                                "create_new_folder", "New folder",
+                                lambda: open_folder_dialog("new"))
+                            rename_button = icon_button(
+                                "drive_file_rename_outline", "Rename folder",
+                                lambda: open_folder_dialog("rename"))
+                            move_button = icon_button(
+                                "drive_file_move", "Move to folder",
+                                lambda: open_folder_dialog("move"))
+                            delete_folder_button = icon_button(
+                                "folder_delete", "Delete empty folder",
+                                lambda: open_folder_dialog("delete"))
+                            icon_button("refresh", "Reload saved profiles", refresh_library)
+                    tree_filter = ui.input(placeholder="Filter tests…").props(
+                        "outlined dense clearable").classes("w-full")
+                    tree = ui.tree([], on_select=tree_selected).props(
+                        "no-selection-unset dense").classes("pf-tree w-full")
+                    tree.add_slot("default-header", _TREE_HEADER)
+                    # Listen on the stable tree root: the row content is re-created
+                    # when the first click selects it, so a row-level listener misses
+                    # the double-click.
+                    tree.on("dblclick", tree_double_clicked, js_handler=(
+                        "(e) => { const n = e.target.closest('[data-node]'); "
+                        "if (n) emit(n.dataset.node); }"))
+
+                    def filter_changed(event) -> None:
+                        tree.props["filter"] = event.value or ""
+                        if event.value:
+                            tree.expand()  # show every match
+                        tree.update()
+                    tree_filter.on_value_change(filter_changed)
+
+                with ui.column().classes("panel gap-2 pf-details"):
+                    details_title = ui.label("").classes("pf-details-title")
+                    details_text = ui.label("").classes("pf-hint")
+                    with ui.column().classes("gap-1 w-full") as profile_box:
+                        ui.button("Load into editor", icon="open_in_new",
+                                  on_click=load_selected).props(
+                                      "unelevated no-caps dense").classes("w-full").mark(
+                                          "load-selected")
+                    with ui.column().classes("gap-2 w-full") as template_box:
+                        method_detail = ui.label("").classes("pf-hint")
+                        coverage_label = ui.label(
+                            "Chamber-reported limits are not a physical qualification. "
+                            "85% refers to temperature setpoints only, not test compliance."
+                        ).classes("pf-warn")
+                        with ui.column().classes("gap-2 w-full") as template_form:
+                            with ui.element("div").classes("pf-form-grid") as partial_form:
+                                partial_min = ui.number(
+                                    "ISO step Tmin °C (partial assessment)"
+                                ).props("outlined dense")
+                                partial_max = ui.number(
+                                    "ISO step Tmax °C (partial assessment)"
+                                ).props("outlined dense")
+                                ui.button(
+                                    "Check partial (≥85%)", icon="fact_check",
+                                    on_click=check_partial_coverage,
+                                ).props("outline dense no-caps")
+                            with ui.element("div").classes("pf-form-grid"):
+                                template_target = ui.number(
+                                    "Tmin / Tmax / severity °C (only if not fixed)"
+                                ).props("outlined dense")
+                                template_duration = ui.number(
+                                    "Dwell seconds (required for partial / IEC)", min=1
+                                ).props("outlined dense")
+                                template_tolerance = ui.number(
+                                    "DUT tolerance °C (required)", min=0.001
+                                ).props("outlined dense")
+                                template_stabilization = ui.number(
+                                    "DUT stabilization seconds (required)", min=1
+                                ).props("outlined dense")
+                                template_reach = ui.number(
+                                    "Reach watchdog seconds (required)", min=1
+                                ).props("outlined dense")
+                        make_candidate_button = ui.button(
+                            "Load into editor", icon="open_in_new",
+                            on_click=load_selected,
+                        ).props("unelevated dense no-caps").classes("w-full").mark(
+                            "load-template")
+                        make_candidate_button.disable()
+                        ui.label(
+                            "PARTIALLY means >=85% of extracted temperature setpoint "
+                            "occurrences inside the application-reported envelope, NOT "
+                            "85% of a standard. Missing setpoints are omitted and "
+                            "recorded, not substituted. No DUT supply switching, "
+                            "controlled ramps, thermal shock or humidity. A complete OEM "
+                            "clause and physical facility qualification remain mandatory."
+                        ).classes("pf-hint")
+                    profile_box.set_visibility(False)
+                    template_box.set_visibility(False)
+
+            # ---------------- right column: edit, preview, run ----------------
             with ui.column().classes("pf-main gap-3"):
-                with ui.column().classes("panel gap-2"):
+                with ui.column().classes("panel gap-2").props("id=profile-editor"):
                     with ui.row().classes("panel-head"):
                         panel_title("edit_note", "Profile Editor")
-                        with ui.row().classes("gap-2"):
-                            duplicate_button = ui.button(
-                                "Duplicate Profile", icon="content_copy",
-                                on_click=duplicate).props("outline no-caps dense")
-                            save_as_button = ui.button(
-                                "Save as new…", icon="drive_file_rename_outline",
-                                on_click=open_save_as).props("outline no-caps dense")
-                            save_button = ui.button("Save Revision", icon="save",
-                                                    on_click=save).props(
-                                                        "unelevated no-caps dense")
+                        breadcrumb = ui.label("").classes("pf-breadcrumb")
+                    with ui.row().classes("pf-toolbar items-center w-full"):
+                        new_button = ui.button("New", icon="add", on_click=new_profile).props(
+                            "outline no-caps dense")
+                        save_button = ui.button("Save Revision", icon="save",
+                                                on_click=save).props("unelevated no-caps dense")
+                        save_as_button = ui.button(
+                            "Save as…", icon="drive_file_rename_outline",
+                            on_click=open_save_as).props("outline no-caps dense")
+                        duplicate_button = ui.button(
+                            "Duplicate", icon="content_copy",
+                            on_click=duplicate).props("outline no-caps dense")
+                        discard_button = ui.button("Discard", icon="undo",
+                                                   on_click=discard).props(
+                                                       "outline no-caps dense")
+                        ui.element("div").classes("pf-toolbar-gap")
+                        import_button = ui.button("Import", icon="upload",
+                                                  on_click=import_dialog.open).props(
+                                                      "flat no-caps dense")
+                        with ui.dropdown_button("Export", icon="download",
+                                                auto_close=True).props(
+                                                    "flat no-caps dense"):
+                            ui.item("Download ZIP (lossless)",
+                                    on_click=lambda: export_file("zip")).mark("export-zip")
+                            ui.item("Canonical CSV", on_click=lambda: export_file("csv")).mark(
+                                "export-csv")
+                            ui.item("Spreadsheet-safe CSV",
+                                    on_click=lambda: export_file("spreadsheet_csv")).mark(
+                                        "export-spreadsheet-csv")
+                            ui.label("CSV loses legacy original and legacy ramp provenance. "
+                                     "Spreadsheet-safe CSV escapes formula-like notes and is "
+                                     "not byte-identical to machine CSV. ZIP is "
+                                     "archival.").classes("pf-hint q-pa-sm").style(
+                                         "max-width:280px")
+                        ui.button("History", icon="history",
+                                  on_click=history_dialog.open).props("flat no-caps dense")
                     status_label = ui.label("").classes("pf-status")
                     conflict_label = ui.label("").classes("text-sm text-negative")
                     with ui.row().classes("items-start gap-2 w-full no-wrap"):
@@ -1016,145 +1467,13 @@ def profiles_page() -> None:
                              "it. Pause only suspends qualification; the chamber keeps its "
                              "setpoint. Stop Run ends the run with a verified STOP. Web STOP "
                              "is not an emergency stop.").classes("pf-hint")
-
-            # ---------------- side column: library, history, files ----------------
-            with ui.column().classes("pf-side gap-3"):
-                with ui.column().classes("panel gap-2"):
-                    panel_title("folder_open", "Profile Library")
-                    profile_select = ui.select({}, label="Saved profiles",
-                                               with_input=True).props(
-                                                   "outlined dense").classes("w-full")
-                    with ui.row().classes("gap-1 w-full no-wrap"):
-                        ui.button("Load", icon="folder_open", on_click=load_profile).props(
-                            "unelevated no-caps dense").classes("flex-grow").mark(
-                                "load-profile")
-                        new_button = ui.button("New", icon="add", on_click=new_profile).props(
-                            "outline no-caps dense").classes("flex-grow")
-                        discard_button = ui.button("Discard Edits", icon="undo",
-                                                   on_click=discard).props(
-                                                       "outline no-caps dense").classes(
-                                                           "flex-grow")
-                    with ui.row().classes("items-center gap-1 w-full no-wrap"):
-                        ui.button("Previous 100", on_click=lambda: paginate(-1)).props(
-                            "flat dense no-caps size=sm")
-                        ui.button("Next 100", on_click=lambda: paginate(1)).props(
-                            "flat dense no-caps size=sm")
-                        count_label = ui.label("").classes("pf-hint")
-
-                with ui.column().classes("panel gap-2"):
-                    panel_title("history", "Immutable Revision History")
-                    with ui.row().classes("items-center gap-1 w-full no-wrap"):
-                        version_input = ui.number("Revision #", min=1, step=1,
-                                                  value=1).props("outlined dense").style(
-                                                      "width:100px")
-                        ui.button("View Revision", on_click=browse_revision).props(
-                            "outline dense no-caps")
-                    ui.button("Restore Historical as Draft", icon="restore",
-                              on_click=restore).props("flat dense no-caps")
-                    ui.label("Historical revisions cannot be edited or replaced. Restoring "
-                             "creates a new head only after Save and optimistic revision "
-                             "check.").classes("pf-hint")
-
-                with ui.column().classes("panel gap-2"):
-                    panel_title("import_export", "Import / Export")
-                    import_button = ui.button("Import CSV / ZIP", icon="upload",
-                                              on_click=import_dialog.open).props(
-                                                  "outline no-caps dense").classes("w-full")
-                    with ui.element("div").classes("pf-export-grid"):
-                        ui.button("Download ZIP (lossless)", icon="archive",
-                                  on_click=lambda: export_file("zip")).props(
-                                      "flat dense no-caps")
-                        ui.button("Canonical CSV", icon="download",
-                                  on_click=lambda: export_file("csv")).props(
-                                      "flat dense no-caps")
-                        ui.button("Spreadsheet-safe CSV", icon="table_view",
-                                  on_click=lambda: export_file("spreadsheet_csv")).props(
-                                      "flat dense no-caps")
-                    ui.label("CSV loses legacy original and legacy ramp provenance. "
-                             "Spreadsheet-safe CSV escapes formula-like notes and is not "
-                             "byte-identical to machine CSV. ZIP is archival.").classes(
-                                 "pf-hint")
-
-                with ui.column().classes("panel gap-2"):
-                    with ui.expansion().classes("pf-standards w-full").props(
-                            "dense header-class=pf-standards-head") as standards_panel:
-                        with standards_panel.add_slot("header"):
-                            with ui.row().classes("items-center gap-2 no-wrap"):
-                                ui.icon("science").classes("pf-title-icon")
-                                ui.label("Automotive Temperature Standards Library").classes(
-                                    "panel-heading")
-                        with ui.column().classes("gap-2 w-full"):
-                            ui.label(
-                                "86 researched standards · 60 extracted method variants. "
-                                "Pick a method and load it into the editor to see every "
-                                "step. Save it under your own name to get a regular profile "
-                                "you can change and run. Library templates themselves never "
-                                "run, and a saved profile is temperature steps only — not a "
-                                "qualified standard test."
-                            ).classes("pf-warn")
-                            standard_select = ui.select(
-                                {item.id: f"{item.standard} · {item.id}" for item in standards},
-                                label="Select standard / OEM", with_input=True,
-                                on_change=lambda _: select_standard(),
-                            ).props("outlined dense").classes("w-full")
-                            standard_detail = ui.label(
-                                "Choose a standard to inspect extracted test methods."
-                            ).classes("pf-hint")
-                            method_select = ui.select(
-                                {}, label="Select method / temperature profile",
-                                with_input=True, on_change=lambda _: select_method(),
-                            ).props("outlined dense").classes("w-full")
-                            method_detail = ui.label("No extracted method selected.").classes(
-                                "pf-warn")
-                            coverage_label = ui.label(
-                                "Chamber-reported limits are not a physical qualification. "
-                                "85% refers to temperature setpoints only, not test compliance."
-                            ).classes("pf-warn")
-                            with ui.element("div").classes("pf-form-grid"):
-                                partial_min = ui.number(
-                                    "ISO step Tmin °C (partial assessment)"
-                                ).props("outlined dense")
-                                partial_max = ui.number(
-                                    "ISO step Tmax °C (partial assessment)"
-                                ).props("outlined dense")
-                            ui.button(
-                                "Check partial (≥85%)", icon="fact_check",
-                                on_click=check_partial_coverage,
-                            ).props("outline dense no-caps")
-                            with ui.element("div").classes("pf-form-grid"):
-                                template_target = ui.number(
-                                    "Tmin / Tmax / severity °C (only if not fixed)"
-                                ).props("outlined dense")
-                                template_duration = ui.number(
-                                    "Dwell seconds (required for partial / IEC)", min=1
-                                ).props("outlined dense")
-                                template_tolerance = ui.number(
-                                    "DUT tolerance °C (required)", min=0.001
-                                ).props("outlined dense")
-                                template_stabilization = ui.number(
-                                    "DUT stabilization seconds (required)", min=1
-                                ).props("outlined dense")
-                                template_reach = ui.number(
-                                    "Reach watchdog seconds (required)", min=1
-                                ).props("outlined dense")
-                            make_candidate_button = ui.button(
-                                "Load into editor",
-                                icon="open_in_new", on_click=make_template_draft,
-                            ).props("unelevated dense no-caps")
-                            make_candidate_button.disable()
-                            ui.label(
-                                "PARTIALLY means >=85% of extracted temperature setpoint "
-                                "occurrences inside the application-reported envelope, NOT "
-                                "85% of a standard. Missing setpoints are omitted and "
-                                "recorded, not substituted. No DUT supply switching, "
-                                "controlled ramps, thermal shock or humidity. A complete OEM "
-                                "clause and physical facility qualification remain mandatory."
-                            ).classes("pf-hint")
     if not can_mutate:
         for button in (new_button, discard_button, duplicate_button, import_button,
                        save_as_button):
             button.disable()
     refresh_library()
+    tree.expand([LIB_ROOT])
+    tree.update()
     populate()
     run_timer = ui.timer(1.0, refresh_run)
     refresh_run()

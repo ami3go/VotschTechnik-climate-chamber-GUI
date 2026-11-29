@@ -145,7 +145,7 @@ def test_browser_authenticated_dashboard_profiles_and_independent_clients(live_a
 
             admin.goto(URL + "/profiles")
             expect(admin.locator("body")).to_contain_text("Persistent Profiles / Revisions")
-            expect(admin.locator("body")).to_contain_text("Immutable Revision History")
+            expect(admin.locator("body")).to_contain_text("Profile Library")
 
             sign_in(viewer, "browser_viewer", "StrongViewerPassword#2")
             expect(viewer.locator("body")).to_contain_text("VIEWER")
