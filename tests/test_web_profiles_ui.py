@@ -159,6 +159,15 @@ async def test_operator_runs_saved_revision_and_stops_it(
     runner = get_profile_execution_service().runner
     assert runner is not None and runner.snapshot.profile_name == "UI run profile"
     await user.should_see("UI run profile rev 1", retries=50)
+    # The temperature preview shows a "Now" marker for the running profile.
+    chart = next(iter(user.find(ui.echart).elements))
+    mark = chart.options["series"][0]["markLine"]
+    for _ in range(100):
+        if mark["data"]:
+            break
+        await asyncio.sleep(0.05)
+    assert mark["data"] and mark["data"][0]["name"].startswith("Now · step 1/")
+    assert mark["data"][0]["xAxis"] >= 0
 
     user.find("Stop Run").click()
     # STOP runs off the event loop after durable audit writes; Windows CI
@@ -174,6 +183,7 @@ async def test_operator_runs_saved_revision_and_stops_it(
     await user.should_see("CANCELLED", retries=50)
     await user.should_see(
         "Verified STOP · next Run Profile rechecks and rearms safely", retries=50)
+    assert mark["data"] == []  # removed as soon as the run ends
     assert get_profile_execution_service().view(
         store.login("test_admin", "StrongAdminPassword#1").session).can_start
     get_profile_editor_service.cache_clear()
