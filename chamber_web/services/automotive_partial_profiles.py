@@ -127,12 +127,20 @@ def partial_candidate_draft(
     tmin_c: object = None, tmax_c: object = None,
     dwell_s: object = None, tolerance_c: object = None,
     stabilize_s: object = None, reach_timeout_s: object = None,
+    keep_unsupported: bool = False,
 ) -> EditorDraft:
-    """Build *unapproved* draft only when >=85% setpoints fit reported limits.
+    """Build an *unapproved* draft (never runnable as a template).
 
-    No implicit substitute setpoints. Unsupported points are omitted and
-    recorded in the profile metadata; it cannot be run in any mode.
+    Default: only when >=85% setpoints fit reported limits; unsupported points
+    are omitted and recorded. ``keep_unsupported=True`` (editor view, owner
+    decision 2026-11-29) keeps EVERY setpoint, needs no capabilities, and leaves
+    it to the run checks to refuse a profile whose steps the chamber cannot do.
     """
+    if keep_unsupported:
+        return _full_partial_draft(method_id, capabilities, tmin_c=tmin_c, tmax_c=tmax_c,
+                                   dwell_s=dwell_s, tolerance_c=tolerance_c,
+                                   stabilize_s=stabilize_s,
+                                   reach_timeout_s=reach_timeout_s)
     coverage = assess_partial_coverage(
         method_id, capabilities, tmin_c=tmin_c, tmax_c=tmax_c)
     if not coverage.meets_threshold:
@@ -145,12 +153,7 @@ def partial_candidate_draft(
     reach = _number(reach_timeout_s, "Reach watchdog", positive=True)
     if reach < stabilization:
         raise ValueError("Reach watchdog must cover DUT stabilization")
-    if method_id == "LV-K-03" and duration != Decimal("172800"):
-        raise ValueError(
-            "K-03 source example uses 48 h; enter 172800 seconds explicitly")
-    if method_id == "LV-K-02" and not Decimal("300") <= duration <= Decimal("600"):
-        raise ValueError(
-            "K-02 source example lists 5–10 min steps; choose 300..600 seconds")
+    _check_method_duration(method_id, duration)
     # Conservative preflight. Actual G06 step budgets and live chamber limits
     # are independently checked, and every draft still remains non-executable.
     targets = thermal_targets(method_id, tmin_c=tmin_c, tmax_c=tmax_c)
@@ -183,5 +186,61 @@ def partial_candidate_draft(
             "NOT compliant: no verified DUT electrical modes, rate, recovery, "
             "manufacturer procedure or physical facility qualification."
         ),
+    )
+    return EditorDraft(validate_editor_profile(profile), dirty=True)
+
+
+def _check_method_duration(method_id: str, duration: Decimal) -> None:
+    if method_id == "LV-K-03" and duration != Decimal("172800"):
+        raise ValueError(
+            "K-03 source example uses 48 h; enter 172800 seconds explicitly")
+    if method_id == "LV-K-02" and not Decimal("300") <= duration <= Decimal("600"):
+        raise ValueError(
+            "K-02 source example lists 5–10 min steps; choose 300..600 seconds")
+
+
+def _full_partial_draft(method_id: str, capabilities: ChamberCapabilities | None, *,
+                        tmin_c: object, tmax_c: object, dwell_s: object,
+                        tolerance_c: object, stabilize_s: object,
+                        reach_timeout_s: object) -> EditorDraft:
+    targets = thermal_targets(method_id, tmin_c=tmin_c, tmax_c=tmax_c)
+    duration = _number(dwell_s, "Exposure duration", positive=True)
+    tolerance = _number(tolerance_c, "Temperature tolerance", positive=True)
+    stabilization = _number(stabilize_s, "DUT stabilization", positive=True)
+    reach = _number(reach_timeout_s, "Reach watchdog", positive=True)
+    if reach < stabilization:
+        raise ValueError("Reach watchdog must cover DUT stabilization")
+    _check_method_duration(method_id, duration)
+    try:
+        coverage = assess_partial_coverage(method_id, capabilities,
+                                           tmin_c=tmin_c, tmax_c=tmax_c)
+        fit = (f"{coverage.supported_points}/{coverage.possible_points} setpoints "
+               f"({coverage.percentage}%) inside this chamber's reported limits"
+               + (f"; outside: {', '.join(str(t) for t in sorted(set(coverage.missing_targets_c)))} °C"
+                  if coverage.missing_targets_c else ""))
+    except ValueError:
+        fit = "chamber limits not reported: fit not assessed"
+    method = find_method(method_id)
+    note_prefix = UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX + method_id
+    steps = tuple(
+        ProfileStep(
+            index, True, target, None, None, tolerance, stabilization, duration, reach,
+            f"{note_prefix} PARTIALLY (temperature setpoints only). "
+            f"Step {index}/{len(targets)}; DUT mode {method.dut_state}.",
+            "ON",
+        )
+        for index, target in enumerate(targets, 1)
+    )
+    profile = ParsedProfile(
+        steps,
+        migration_warning=(note_prefix + " PARTIALLY; all extracted setpoints shown; " + fit),
+        name=f"{method_id} (partially)",
+        description=(
+            f"UNAPPROVED / PARTIALLY: all {len(targets)} extracted setpoints; {fit}. "
+            f"Source {method.source_url}. "
+            "Run is refused while any enabled step is outside the chamber's limits. "
+            "NOT compliant: no verified DUT electrical modes, rate, recovery, "
+            "manufacturer procedure or physical facility qualification."
+        )[:4096],
     )
     return EditorDraft(validate_editor_profile(profile), dirty=True)

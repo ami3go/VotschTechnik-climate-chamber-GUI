@@ -64,7 +64,7 @@ async def test_profiles_page_requires_login_and_persists_between_sessions(
     user.find(ui.tree).trigger("update:selected", "method:S001:ISO-STEP")
     await user.should_see("Check partial (≥85%)")
     await user.should_see("Load into editor")
-    await user.should_see("PARTIALLY means >=85%")
+    await user.should_see("Loading shows every setpoint")
     await user.should_see("Profile Editor")
     await user.should_see("Outputs use ON / OFF / UNCHANGED")
     columns = {column["field"]: column for column in _grid_columns()}
@@ -361,4 +361,90 @@ async def test_explorer_folders_save_move_and_unsaved_changes_prompt(
     user.find(marker="folder-confirm").click()
     await user.should_see("Only empty folders can be deleted", retries=30)
     assert editor.folders()
+    profiles_page.get_profile_editor_service.cache_clear()
+
+
+async def test_library_templates_load_one_after_another_without_discard_prompt(
+    create_user: Callable[[], User], monkeypatch, tmp_path,
+) -> None:
+    """A freshly loaded template is not an unsaved edit; research methods explain why not."""
+    from chamber_web.security import nicegui as security_ui
+    from chamber_web.pages import profiles as profiles_page
+
+    monkeypatch.setenv("CHAMBER_PROFILE_DB", str(tmp_path / "profiles.sqlite3"))
+    profiles_page.get_profile_editor_service.cache_clear()
+    store = SecurityStore(tmp_path / "security")
+    store.bootstrap_admin("test_admin", "StrongAdminPassword#1")
+    monkeypatch.setattr(security_ui, "_store", store)
+
+    user = create_user()
+    await user.open("/login")
+    user.find("Username").type("test_admin")
+    user.find("Password").type("StrongAdminPassword#1")
+    user.find("Sign in").click()
+    await user.should_see("SIMULATION", retries=50)
+    await user.open("/profiles")
+    await user.should_see("Profile Library")
+    tree = user.find(ui.tree)
+    name = next(e for e in user.find(ui.input).elements
+                if e.props.get("label") == "Profile name")
+
+    for method in ("ISO-COLD-STORAGE", "ISO-HOT-OP", "IEC-COLD-METHOD"):
+        tree.trigger("dblclick", f"method:{'S002' if method.startswith('IEC') else 'S001'}:"
+                                 + method)
+        for _ in range(50):
+            if method in name.value:
+                break
+            await asyncio.sleep(0.05)
+        assert method in name.value  # loaded directly, no discard prompt in between
+
+    # Editing the template makes it an unsaved change again: then we do ask.
+    user.find("Profile name").clear().type("My edit")
+    tree.trigger("dblclick", "method:S001:ISO-COLD-OP")
+    await user.should_see("Discard them and load the library template?")
+    user.find("Keep editing").click()
+
+    # Every method loads: a research method becomes a parametric profile whose
+    # open values (Tmin, Tmax, holds, cycles) are operator parameters.
+    tree.trigger("update:selected", "method:S001:ISO-CYCLE-SMALL")
+    await user.should_see("Set the method parameters below")
+    await user.should_see("Hold at Tmin (min)")
+    tree.trigger("dblclick", "method:S001:ISO-CYCLE-SMALL")
+    await user.should_see("Discard them and load the library template?")
+    user.find(marker="confirm-discard").click()
+    await user.should_see("ISO-CYCLE-SMALL (parametric)", retries=30)
+    grid = user.find(ui.aggrid).elements.pop()
+    assert [r["target_temperature_c"] for r in grid.options["rowData"]] == [
+        "-40", "23", "85", "23"]
+    repeats = next(e for e in user.find(ui.number).elements
+                   if e.props.get("label") == "Repeats")
+    assert repeats.value == 30
+
+    # Open values must be set before loading.
+    tree.trigger("update:selected", "method:S001:ISO-CYCLE-HEAVY")
+    await user.should_see("Hold at Tmin (min) *")
+    tree.trigger("dblclick", "method:S001:ISO-CYCLE-HEAVY")
+    await user.should_see("Set these parameters first: Hold at Tmin (min)", retries=30)
+    user.find(marker="param-hold_tmin").type("45")
+    user.find(marker="param-hold_tmax").type("45")
+    user.find(marker="load-template").click()
+    await user.should_see("ISO-CYCLE-HEAVY (parametric)", retries=30)
+
+    # A profile the chamber cannot do still loads and saves, but Run is blocked.
+    tree.trigger("update:selected", "method:S028:LV-K-03")
+    user.find(marker="load-template").click()
+    await user.should_see("LV-K-03 (partially)", retries=30)
+    user.find("Save Revision").click()
+    await user.should_see("Save as new profile", retries=30)
+    user.find("New profile name").type("K-03 cold")
+    user.find(marker="save-as-confirm").click()
+    await user.should_see("Saved as new profile", retries=30)
+    await user.should_see("This chamber cannot run the loaded profile", retries=30)
+    run = next(e for e in user.find(ui.button).elements
+               if e.text == "Run Loaded Revision")
+    for _ in range(40):
+        if not run.enabled:
+            break
+        await asyncio.sleep(0.05)
+    assert not run.enabled
     profiles_page.get_profile_editor_service.cache_clear()

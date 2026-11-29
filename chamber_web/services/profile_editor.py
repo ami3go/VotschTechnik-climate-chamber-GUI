@@ -381,7 +381,7 @@ class ProfileEditorService:
         steps = tuple(replace(step, notes=plain(step.notes)) for step in draft.profile.steps)
         description = draft.profile.description or ""
         for marker in ("UNAPPROVED automotive research candidate. DO NOT RUN. ",
-                       "UNAPPROVED / PARTIALLY: "):
+                       "UNAPPROVED / PARTIALLY: ", "UNAPPROVED / PARAMETRIC: "):
             if description.startswith(marker):
                 description = description[len(marker):]
         description = (f"Based on automotive library template {source or ''}".rstrip()

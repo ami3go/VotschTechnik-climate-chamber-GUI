@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -30,6 +31,9 @@ from chamber_web.pages.profile_tree import (
 )
 from chamber_web.services.automotive_profile_templates import (
     candidate_draft, method_templates, standard_templates,
+)
+from chamber_web.services.automotive_parametric_profiles import (
+    parametric_draft, recipe_for,
 )
 from chamber_web.services.automotive_partial_profiles import (
     PARTIAL_METHOD_IDS, assess_partial_coverage, partial_candidate_draft,
@@ -306,6 +310,7 @@ def profiles_page() -> None:
     selected_node: str | None = None
     template_node: str | None = None      # tree node of a loaded library template
     template_original: EditorDraft | None = None  # template as generated (for Discard)
+    run_blockers: list[str] = []
     target_folder: str | None = None      # library folder new profiles are saved into
     current_method: str | None = None
     pending_action = None
@@ -327,6 +332,21 @@ def profiles_page() -> None:
                                       else "no reported capability mismatches") +
             (" (more issues omitted)" if len(warnings) > 6 else "")
         )
+        # Run gate shown before Run is pressed. Only definite mismatches against
+        # the chamber's reported capabilities block here; the runner's start
+        # preflight re-checks everything against live capabilities regardless.
+        run_blockers[:] = list(warnings) if caps is not None else []
+        if run_blockers:
+            run_block_label.set_text(
+                "This chamber cannot run the loaded profile: "
+                + "; ".join(run_blockers[:4])
+                + (f" (+{len(run_blockers) - 4} more)" if len(run_blockers) > 4 else "")
+                + ". Change or disable those steps, then save."
+                + (" To run at the chamber's own speed, clear the Ramp up / Ramp down "
+                   "cells (or the transition times before loading)."
+                   if any("gradient" in issue for issue in run_blockers) else ""))
+        else:
+            run_block_label.set_text("")
 
     def folder_path_labels(folder_id: str | None) -> list[str]:
         if folder_id is None:
@@ -891,10 +911,6 @@ def profiles_page() -> None:
         require_read()
         method_id = current_method
         if method_id not in PARTIAL_METHOD_IDS:
-            coverage_label.set_text(
-                "Only eligible multi-step temperature methods can be assessed; "
-                "humidity, shock and REESS safety are excluded.")
-            make_candidate_button.disable()
             return
         try:
             report = assess_partial_coverage(
@@ -903,18 +919,40 @@ def profiles_page() -> None:
                 tmax_c=partial_max.value,
             )
             coverage_label.set_text(
-                f"{report.percentage}% of temperature setpoints supported "
-                f"({report.supported_points}/{report.possible_points}). "
-                f"{'(partially) candidate eligible for review.' if report.meets_threshold else 'Below 85%: draft blocked.'} "
-                + report.comment)
-            if report.meets_threshold and can_mutate:
-                make_candidate_button.enable()
-            else:
-                make_candidate_button.disable()
+                f"{report.percentage}% of temperature setpoints are inside this "
+                f"chamber's reported limits ({report.supported_points}/"
+                f"{report.possible_points}). Loading shows every setpoint; Run is "
+                "refused while an enabled step is outside the limits. " + report.comment)
         except (ValueError, TypeError) as exc:
             coverage_label.set_text(
-                "Partial coverage not established: " + str(exc))
-            make_candidate_button.disable()
+                "Chamber fit not assessed: " + str(exc) + ". Loading still shows every "
+                "setpoint; Run checks the chamber before starting.")
+
+    recipe_inputs: dict = {}
+
+    def build_recipe_form(method_id: str | None) -> None:
+        """One input per method parameter (Tmin, Tmax, holds, transitions, cycles)."""
+        recipe_inputs.clear()
+        recipe_grid.clear()
+        recipe_title.set_visibility(method_id is not None)
+        recipe_grid.set_visibility(method_id is not None)
+        if method_id is None:
+            return
+        units = {"temp": "°C", "minutes": "min", "rate": "°C/min", "count": ""}
+        with recipe_grid:
+            for param in recipe_for(method_id).params:
+                label = param.label + ("" if param.optional or param.default is not None
+                                       else " *")
+                widget = ui.number(
+                    label, value=None if param.default is None else float(param.default),
+                    step=1 if param.kind == "count" else None,
+                ).props("outlined dense").mark("param-" + param.key)
+                hint = param.hint or ("optional" if param.optional else "")
+                if hint:
+                    widget.props(f'hint="{hint}"')
+                if units[param.kind]:
+                    widget.props(f'suffix="{units[param.kind]}"')
+                recipe_inputs[param.key] = widget
 
     def select_method() -> None:
         require_read()
@@ -927,41 +965,41 @@ def profiles_page() -> None:
             coverage_label.set_text("")
             return
         partial = candidate.id in PARTIAL_METHOD_IDS
-        template_form.set_visibility(candidate.can_make_draft or partial)
+        parametric = not (candidate.can_make_draft or partial)
         partial_form.set_visibility(partial)
-        if candidate.can_make_draft or partial:
-            # Editable starting values so a template loads in one click; every
-            # value then appears in the editor grid for review before saving.
-            start = _LIBRARY_STARTING_VALUES.get(candidate.id, {})
-            template_target.value = start.get("target")
-            template_duration.value = start.get("dwell")
-            partial_min.value = start.get("tmin")
-            partial_max.value = start.get("tmax")
-            template_tolerance.value = template_tolerance.value or 2
-            template_stabilization.value = template_stabilization.value or 300
-            template_reach.value = template_reach.value or 7200
+        template_target.set_visibility(not parametric)
+        template_duration.set_visibility(not parametric)
+        build_recipe_form(candidate.id if parametric else None)
+        # Editable starting values so a template loads in one click; every
+        # value then appears in the editor grid for review before saving.
+        start = _LIBRARY_STARTING_VALUES.get(candidate.id, {})
+        template_target.value = start.get("target")
+        template_duration.value = start.get("dwell")
+        partial_min.value = start.get("tmin")
+        partial_max.value = start.get("tmax")
+        template_tolerance.value = template_tolerance.value or 2
+        template_stabilization.value = template_stabilization.value or 300
+        template_reach.value = template_reach.value or 7200
+        if can_mutate:
+            make_candidate_button.enable()
         method_detail.set_text(
             f"{candidate.standard} {candidate.method} · {candidate.temperatures} · "
             f"{candidate.sequence} · DUT: {candidate.dut_state}. "
             f"Evidence: {candidate.evidence}. Missing: {candidate.missing}. "
             f"Required equipment: {candidate.equipment}. "
             f"Source: {candidate.source_url}. "
-            + ("Candidate draft available with explicit engineering parameters. "
-               if candidate.can_make_draft else
-               "(partially) candidate: check >=85% of reported temperature setpoints. "
-               if partial else
-               "RESEARCH ONLY: unsupported/incomplete for temperature-only editor. ")
             + "No automatic qualification or chamber execution.")
-        if candidate.can_make_draft and can_mutate:
-            make_candidate_button.enable()
+        if candidate.can_make_draft:
             coverage_label.set_text("Template ready — Load into editor to see and change every step.")
         elif partial:
             check_partial_coverage()
         else:
+            recipe = recipe_for(candidate.id)
             coverage_label.set_text(
-                "Temperature-setpoint coverage cannot establish test compliance: "
-                "this method needs unsupported facilities, DUT operations, "
-                "controlled OEM requirements or timing.")
+                "Set the method parameters below (values from the source are pre-filled; "
+                "blank ones are required), then Load into editor. "
+                + (("Not represented: " + recipe.not_represented) if recipe.not_represented
+                   else ""))
 
     def make_template_draft() -> None:
         require_edit()
@@ -980,7 +1018,7 @@ def profiles_page() -> None:
                     reach_timeout_s=template_reach.value,
                 )
             elif method.id in PARTIAL_METHOD_IDS:
-                # Fail closed on current reported limits and all missing inputs.
+                # Every setpoint is shown; Run refuses steps outside chamber limits.
                 new = partial_candidate_draft(
                     method.id, _reported_caps(),
                     tmin_c=partial_min.value,
@@ -989,10 +1027,19 @@ def profiles_page() -> None:
                     tolerance_c=template_tolerance.value,
                     stabilize_s=template_stabilization.value,
                     reach_timeout_s=template_reach.value,
+                    keep_unsupported=True,
                 )
             else:
-                raise ValueError("This method is research-only; no draft generator")
-            draft = template_original = new
+                new = parametric_draft(
+                    method.id,
+                    {key: widget.value for key, widget in recipe_inputs.items()},
+                    tolerance_c=template_tolerance.value,
+                    stabilize_s=template_stabilization.value,
+                    reach_timeout_s=template_reach.value,
+                )
+            # A freshly generated template is not an operator edit: loading another
+            # test must not ask to discard it. Edits made afterwards mark it dirty.
+            draft = template_original = replace(new, dirty=False)
             selected_step = 0
             template_node = selected_node
             populate()
@@ -1054,7 +1101,8 @@ def profiles_page() -> None:
                 f"Operator {view.operator} · run {view.run_id}" +
                 (f" · {view.reason}" if view.reason else "")
             )
-        for button, allowed in ((run_button, view.can_start), (stop_run_button, view.can_stop),
+        for button, allowed in ((run_button, view.can_start and not run_blockers),
+                                (stop_run_button, view.can_stop),
                                 (pause_button, view.can_pause),
                                 (resume_button, view.can_resume)):
             if allowed:
@@ -1090,6 +1138,10 @@ def profiles_page() -> None:
         refresh_run()
 
     async def start_run() -> None:
+        if run_blockers:
+            ui.notify("Run blocked: " + "; ".join(run_blockers[:3]), color="negative",
+                      timeout=8000)
+            return
         if draft.profile_id is None or draft.dirty or not draft.viewed_revision:
             ui.notify("Load a saved revision without unsaved edits to run it",
                       color="warning")
@@ -1263,7 +1315,7 @@ def profiles_page() -> None:
                             "Chamber-reported limits are not a physical qualification. "
                             "85% refers to temperature setpoints only, not test compliance."
                         ).classes("pf-warn")
-                        with ui.column().classes("gap-2 w-full") as template_form:
+                        with ui.column().classes("gap-2 w-full"):
                             with ui.element("div").classes("pf-form-grid") as partial_form:
                                 partial_min = ui.number(
                                     "ISO step Tmin °C (partial assessment)"
@@ -1275,6 +1327,9 @@ def profiles_page() -> None:
                                     "Check partial (≥85%)", icon="fact_check",
                                     on_click=check_partial_coverage,
                                 ).props("outline dense no-caps")
+                            recipe_title = ui.label("Method parameters").classes(
+                                "pf-details-title")
+                            recipe_grid = ui.element("div").classes("pf-form-grid")
                             with ui.element("div").classes("pf-form-grid"):
                                 template_target = ui.number(
                                     "Tmin / Tmax / severity °C (only if not fixed)"
@@ -1298,12 +1353,11 @@ def profiles_page() -> None:
                             "load-template")
                         make_candidate_button.disable()
                         ui.label(
-                            "PARTIALLY means >=85% of extracted temperature setpoint "
-                            "occurrences inside the application-reported envelope, NOT "
-                            "85% of a standard. Missing setpoints are omitted and "
-                            "recorded, not substituted. No DUT supply switching, "
-                            "controlled ramps, thermal shock or humidity. A complete OEM "
-                            "clause and physical facility qualification remain mandatory."
+                            "Library profiles are temperature/time only: no DUT supply "
+                            "switching, humidity or thermal-shock transfer. Loading never "
+                            "runs anything; a copy saved under your own name runs only if "
+                            "this chamber supports every step. A complete OEM clause and "
+                            "physical facility qualification remain mandatory."
                         ).classes("pf-hint")
                     profile_box.set_visibility(False)
                     template_box.set_visibility(False)
@@ -1445,6 +1499,7 @@ def profiles_page() -> None:
                         run_state_label = ui.label("").classes("pf-run-main")
                         run_detail_label = ui.label("").classes("pf-hint")
                         run_mode_label = ui.label("").classes("pf-warn")
+                        run_block_label = ui.label("").classes("pf-block")
                     with ui.row().classes("items-center gap-2 flex-wrap"):
                         stop_confirm_button = ui.button(
                             "Confirm STOP Procedure", icon="health_and_safety",

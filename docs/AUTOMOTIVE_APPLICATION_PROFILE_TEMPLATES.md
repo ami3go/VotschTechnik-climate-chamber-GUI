@@ -94,3 +94,33 @@ The NiceGUI application has no new instrument-communication path: all production
 - `python -m ruff check chamber_web tests/test_automotive_profile_templates.py --select E4,E7,E9,F`
 
 The 86-to-60 mapping, duplicate IDs, HTTPS source fields and `execution_approved=false` flags are checked when the catalogue is loaded. Tests verify the six candidate conversions, required/invalid inputs, canonical ZIP/CSV provenance, SQLite non-mutation before manual save and execution denial on the simulated backend. Physical HIL acceptance remains **not performed**.
+
+## Every method loads; open values are parameters (2026-11-29, owner decision)
+
+All 60 library methods can now be loaded into the editor. The owner decided
+that showing every profile is more useful than hiding most of them, and that
+the chamber check — not the library — decides whether a profile may run.
+
+- **ready** (6 single-soak methods) and **partial** (ISO-STEP, LV-K-02, LV-K-03)
+  load as before, except that partial methods now keep *every* extracted
+  setpoint. The ≥85 % coverage figure is shown for information only; it no
+  longer prevents loading (`partial_candidate_draft(..., keep_unsupported=True)`).
+- **parameters** (all other methods): `services/automotive_parametric_profiles.py`
+  describes each method as a recipe — an ordered cycle of temperature levels
+  with a hold time and an optional transition time or gradient, an optional
+  tail run once after the cycles (recovery / observation) and a cycle count.
+  Symbolic values (Tmin, Tmax, TmaxHS, RT, holds, cycles) are operator
+  parameters; values the source states are pre-filled defaults. Methods whose
+  source has no numeric sequence fall back to a generic recipe whose every
+  value is a required parameter.
+  - Transition times become gradients (|ΔT| / minutes); a blank transition
+    means no gradient (chamber's own speed).
+  - Holds above the 30-day step limit are split across steps; cycle counts
+    above 100 repeats are unrolled into copies of the cycle (≤200 steps).
+  - Humidity, thermal-shock transfer, splash/immersion, irradiance and DUT
+    power patterns are NOT represented and are listed in the description.
+- All library templates still carry the research marker and never run. A copy
+  saved under the operator's own name is a regular profile. The Profile Run
+  panel shows, before Run, every step this chamber cannot do (range,
+  gradients, outputs) and keeps Run disabled; the runner's start preflight
+  re-checks the same against live capabilities.
