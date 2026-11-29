@@ -159,8 +159,8 @@ def _build():
                     f"Started saved revision {revision} " +
                     ("in simulation" if started.simulation else
                      ("on the physical chamber (supervised operational mode)"
-                      if profile_execution_lab() is not None and
-                      profile_execution_lab().independent_watchdog
+                      if profile_execution_lab(editor.chamber_id) is not None and
+                      profile_execution_lab(editor.chamber_id).independent_watchdog
                       else "on the physical chamber (isolated lab mode)")
                      if started.lab else
                      "under supervised physical HIL permit"),
@@ -235,8 +235,8 @@ def _build():
         elif view.lab:
             mode_label.set_text(
                 ("Physical chamber: supervised operational mode — independent watchdog required"
-                 if profile_execution_lab() is not None and
-                 profile_execution_lab().independent_watchdog else
+                 if profile_execution_lab(editor.chamber_id) is not None and
+                 profile_execution_lab(editor.chamber_id).independent_watchdog else
                  "Physical chamber: isolated lab mode — no independent watchdog") +
                 ("; Run re-verifies STOPPED and clears the restart lock"
                  if view.stop_latched and view.controller_state == "UNKNOWN" else ""))

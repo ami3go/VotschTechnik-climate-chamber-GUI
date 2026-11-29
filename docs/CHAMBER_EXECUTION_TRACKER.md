@@ -21,6 +21,12 @@ This checkpoint supersedes the historical open-state claims in dated tables belo
 
 **Software verification discipline:** all multi-minute offline suites run with [bounded watchdog](../scripts/h02_watchdog_command.py), e.g. `python scripts/h02_watchdog_command.py --timeout-s 1200 --idle-timeout-s 300 --cleanup-s 15 --log-dir test-evidence/reconciliation -- python -m pytest -q tests --ignore=tests/hardware`. A new branch/merge commit must be rechecked at its own exact head. Never contact real chamber/board from CI; no emulator tests require or imply the 24 h physical HIL PIN.
 
+## Multi-chamber runtime — 2026-11-28 (software-only)
+
+| Work | State | Separate remaining gate |
+| --- | --- | --- |
+| MC-01…MC-07 [plan](MULTI_CHAMBER_RUNTIME_PLAN.md): concurrent multi-chamber control, live add/remove from the **Chambers** page, pluggable driver adapters ([guide](CHAMBER_DRIVER_ADAPTERS.md)) | Implemented on branch `feat/multi-chamber-runtime`; simulation and mocked-hardware tests only | **Policy change for review:** an administrator can add a physical chamber while the server runs (same validation, password re-authentication, audit). Every physical chamber still needs its own H01 qualification (#112). Multi-chamber physical HIL NOT RUN |
+
 ## 0. Architectural contract and scope
 
 - Application: NiceGUI web GUI in [Chamber GUI](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI), for one Vötsch chamber. All physical instrument communication remains **exclusively through** [Vötsch Python driver](https://github.com/ami3go/VotschTechnik-climate-chamber-Python), via the existing backend adapter and server-owned G04 services. No GUI-side vendor-protocol shortcuts.

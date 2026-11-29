@@ -1,4 +1,4 @@
-"""Process-exclusive, transactionally fenced one-device lease (G04-A).
+"""Process-exclusive, transactionally fenced per-device lease (G04-A, MC-02).
 
 The OS lock is the cross-process authority; SQLite persists generations and
 uncertainty across restarts. Never substitute a DB timeout for hardware STOP.
@@ -15,6 +15,27 @@ from chamber_web.domain.chamber import ChamberSafetyError, validate_chamber_id
 
 _IN_PROCESS: set[Path] = set()
 _MUTEX = threading.Lock()
+DEFAULT_MAX_CHAMBERS = 8
+MAX_CHAMBERS_LIMIT = 64
+
+
+def max_chambers_per_process() -> int:
+    """Bounded number of chambers one server process may control at once.
+
+    Each chamber still has exactly one controller (one lock file per
+    ``chamber_id``); this only bounds threads, sockets and watchdogs.
+    """
+    raw = os.environ.get("CHAMBER_MAX_CHAMBERS", "").strip()
+    if not raw:
+        return DEFAULT_MAX_CHAMBERS
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ChamberSafetyError("CHAMBER_MAX_CHAMBERS must be an integer") from exc
+    if not 1 <= value <= MAX_CHAMBERS_LIMIT:
+        raise ChamberSafetyError(
+            f"CHAMBER_MAX_CHAMBERS must be 1..{MAX_CHAMBERS_LIMIT}")
+    return value
 
 
 class DeviceLease:
@@ -38,8 +59,11 @@ class DeviceLease:
         with _MUTEX:
             if path in _IN_PROCESS:
                 raise ChamberSafetyError("Device already owned by a controller in this process")
-            if _IN_PROCESS:
-                raise ChamberSafetyError("v1 allows only one active controller per process")
+            limit = max_chambers_per_process()
+            if len(_IN_PROCESS) >= limit:
+                raise ChamberSafetyError(
+                    f"At most {limit} active chamber controllers per process "
+                    "(CHAMBER_MAX_CHAMBERS)")
             _IN_PROCESS.add(path)
         try:
             self._file = open(path, "a+b")
