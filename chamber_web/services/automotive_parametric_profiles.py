@@ -23,7 +23,8 @@ from decimal import Decimal, InvalidOperation
 from chamber_web.domain.profile import (
     MAX_STEPS, ParsedProfile, ProfileStep, UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX,
 )
-from chamber_web.services.automotive_profile_templates import find_method
+from chamber_web.services.automotive_family_profiles import family_methods, family_of
+from chamber_web.services.automotive_profile_templates import find_method as _catalogue_method
 from chamber_web.services.profile_editor import EditorDraft, validate_editor_profile
 
 MAX_STEP_SECONDS = Decimal("2592000")   # editor bound per step (30 days)
@@ -302,6 +303,49 @@ def _generic(method) -> Recipe:
                                   "sequence; set every value from the controlling document. ")
 
 
+def find_method(method_id: str):
+    """Extracted catalogue method or a generic test-family method."""
+    try:
+        return _catalogue_method(method_id)
+    except ValueError:
+        for method in family_methods():
+            if method.id == method_id:
+                return method
+        raise
+
+
+def _family_recipe(family) -> Recipe:
+    """Generic family: every value from the controlling document (no defaults)."""
+    note = family.not_represented + ("Every value comes from the controlling document. ")
+    if family.key in ("COLD", "HOT", "SOLAR", "POWER"):
+        label = {"COLD": "Low temperature °C", "HOT": "High temperature °C",
+                 "SOLAR": "Elevated temperature °C", "POWER": "Ambient temperature °C"}
+        return Recipe((Level("T", "hold"),),
+                      (_t("T", label[family.key]), _m("hold", "Exposure (min)"), _cycles(1)),
+                      not_represented=note, summary=family.label + ".")
+    if family.key in ("CYCLE", "SHOCK"):
+        recipe = _two_level(None, None, None, None, cycles=None,
+                            shock=family.key == "SHOCK")
+        return Recipe(recipe.levels, recipe.params, not_represented=note,
+                      summary=family.label + ".")
+    if family.key == "DAMP":
+        return Recipe(
+            (Level("Tupper", "hold_upper", "rise"), Level("Tlow", "hold_lower", "fall")),
+            (_t("Tlow", "Lower temperature °C"), _t("Tupper", "Upper temperature °C"),
+             _m("rise", "Rise to upper (min)", optional=True),
+             _m("hold_upper", "Hold at upper (min)"),
+             _m("fall", "Fall to lower (min)", optional=True),
+             _m("hold_lower", "Hold at lower (min)"), _cycles()),
+            not_represented=note, summary=family.label + ".")
+    return Recipe(  # LEVELS
+        tuple(Level(f"T{i}", f"hold_t{i}", "transition") for i in (1, 2, 3)),
+        tuple([p for i in (1, 2, 3) for p in (_t(f"T{i}", f"Level {i} °C"),
+                                               _m(f"hold_t{i}", f"Hold at level {i} (min)"))]
+              + [_m("transition", "Transition time (min, blank = chamber max)",
+                    optional=True), _cycles(1)]),
+        not_represented=note, summary=family.label + ".")
+
+
 _RECIPES: dict[str, Recipe] | None = None
 
 
@@ -310,6 +354,9 @@ def recipe_for(method_id: str) -> Recipe:
     if _RECIPES is None:
         _RECIPES = _recipes()
     method = find_method(method_id)
+    family = family_of(method_id)
+    if family is not None:
+        return _family_recipe(family)
     return _RECIPES.get(method_id) or _generic(method)
 
 
