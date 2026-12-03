@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from chamber_web.hil.physical import hil_authorization_from_env
-from chamber_web.hil.pin import require_hil_pin, HilPinError
+from chamber_web.hil.pin import PIN_ENV, HilPinError, verify_pin
 
 STEP_C = float(os.environ.get("CHAMBER_HIL_TEST_STEP_C", "1.0"))
 RUN_S = float(os.environ.get("CHAMBER_HIL_TEST_RUN_S", "20"))
@@ -20,11 +20,25 @@ OPERATOR = ("hil_test_operator", "StrongOperatorPassword#2")
 
 
 
+def real_pin_state_path() -> Path:
+    """The operator's PIN state file in the REAL home (pytest isolates $HOME)."""
+    import _hil_real_home
+    home = _hil_real_home.REAL_HOME
+    if not home:
+        raise HilPinError("Real user home was not captured before test isolation")
+    return Path(home) / ".local" / "state" / "votsch-climate-chamber" / "hil-pin.json"
+
+
+def require_operator_pin(env) -> None:
+    """Same checks as ``require_hil_pin``, against the operator's real state file."""
+    verify_pin(env.get(PIN_ENV), path=real_pin_state_path())
+
+
 def authorization():
     if os.environ.get("CHAMBER_HIL_RUN_TESTS") != "1":
         return None, "set CHAMBER_HIL_RUN_TESTS=1 to run real-hardware tests"
     try:
-        require_hil_pin(os.environ)
+        require_operator_pin(os.environ)
     except HilPinError as exc:
         pytest.exit(f"Physical HIL operator PIN denied: {exc}", returncode=2)
     try:

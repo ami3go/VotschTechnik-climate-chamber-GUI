@@ -115,8 +115,42 @@ class Stack:
         return round(up if up <= self.hil.temperature_max_c else self.original_setpoint_c - step, 2)
 
 
-@pytest.fixture
-def stack(hil, evidence, chamber_guard, tmp_path):
+def _plugin_registry_services(security, hil, lease_directory):
+    """Build the chamber exactly like the server: adapter registry -> bundled plugin."""
+    from chamber_web.adapters.registry import AdapterRegistry
+    from chamber_web.composition.chamber_runtime import ChamberRuntime
+    from chamber_web.security.deployment import DeploymentPolicy
+
+    import _hil_real_home
+
+    adapters = AdapterRegistry()
+    spec = adapters.get("votsch")
+    assert spec.source in ("bundled plugin", "installed plugin"), spec.source
+    # ChamberRuntime.build re-verifies the operator PIN (CHAMBER_HIL_RUN_TESTS=1)
+    # via state_path() under $HOME, which pytest isolates. Point $HOME at the
+    # REAL home for the build only, so that check runs against the operator's
+    # actual PIN state instead of failing closed (or being skipped).
+    isolated_home = os.environ.get("HOME")
+    os.environ["HOME"] = _hil_real_home.REAL_HOME
+    try:
+        runtime = ChamberRuntime.build(
+            adapter_key="votsch", chamber_id=hil.chamber_id, env=dict(os.environ),
+            process_env=dict(os.environ), security=security,
+            deployment_policy=DeploymentPolicy.from_env({}), adapters=adapters,
+            lease_directory=lease_directory)
+    finally:
+        if isolated_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = isolated_home
+    return runtime.dashboard, runtime.manual
+
+
+# Every hardware test runs through both composition paths: the legacy
+# single-chamber bootstrap, and the adapter registry that loads the Vötsch
+# adapter as a (bundled) plugin, as the multi-chamber server does.
+@pytest.fixture(params=["bootstrap", "plugin-registry"])
+def stack(request, hil, evidence, chamber_guard, tmp_path):
     """The real composition root (G04 + G08 + G05) bound to the physical chamber."""
     from chamber_web.bootstrap import create_demo_control_services
     from chamber_web.security.auth import Role, SecurityStore
@@ -128,8 +162,12 @@ def stack(hil, evidence, chamber_guard, tmp_path):
     security.create_user(admin.session, admin.csrf, OPERATOR[0], OPERATOR[1], Role.OPERATOR)
     operator = security.login(*OPERATOR)
     real_home = Path(os.environ.get("CHAMBER_TEST_REAL_HOME", str(Path.home())))
-    dashboard, manual = create_demo_control_services(
-        security, hil, lease_directory=real_home / ".chamber_web" / "ownership")
+    leases = real_home / ".chamber_web" / "ownership"
+    evidence.log("stack_path", path=request.param)
+    if request.param == "plugin-registry":
+        dashboard, manual = _plugin_registry_services(security, hil, leases)
+    else:
+        dashboard, manual = create_demo_control_services(security, hil, lease_directory=leases)
     built = Stack(hil, dashboard, manual, admin, operator, chamber_guard["setpoint_c"])
     try:
         view = built.view()
