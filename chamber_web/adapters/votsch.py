@@ -4,12 +4,11 @@
 module object), so existing imports and test patches keep working. New code
 should go through the adapter registry instead.
 """
+import importlib
 import sys
 
 from chamber_web.adapters.registry import ensure_bundled_plugin_paths
 
 ensure_bundled_plugin_paths()
 
-from chamber_adapter_votsch import backend as _backend
-
-sys.modules[__name__] = _backend
+sys.modules[__name__] = importlib.import_module("chamber_adapter_votsch.backend")

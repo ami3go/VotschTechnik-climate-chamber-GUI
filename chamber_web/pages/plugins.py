@@ -182,7 +182,10 @@ def _render_report(report: plugin_updates.UpdateReport) -> None:
             f"text-sm {_UPDATE_STYLE.get(item.state, '')}")
     driver = report.driver
     if driver is not None:
-        short = (lambda sha: sha[:12] if sha else "—")
+
+        def short(sha: str) -> str:
+            return sha[:12] if sha else "—"
+
         ui.label(f"{driver.name}: installed {short(driver.installed)} · reviewed pin "
                  f"{short(driver.pinned)} · upstream {short(driver.upstream)} — "
                  f"{driver.state}").classes("text-sm")

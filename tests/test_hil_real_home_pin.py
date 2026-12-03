@@ -28,6 +28,7 @@ def test_real_home_was_captured_before_isolation():
 
 def test_real_path_matches_the_pin_module_layout(monkeypatch):
     monkeypatch.setenv("HOME", _hil_real_home.REAL_HOME)
+    monkeypatch.setenv("USERPROFILE", _hil_real_home.REAL_HOME)  # Windows
     assert hil_support.real_pin_state_path() == pin_module.state_path()
 
 
