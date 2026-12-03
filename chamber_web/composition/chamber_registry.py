@@ -367,6 +367,60 @@ class ChamberRegistry:
                         chamber_id=chamber_id, detail=slot.error)
             return slot
 
+    async def reconnect(self, session, csrf, password: str, chamber_id: str) -> ChamberSlot:
+        """Admin recovery: close a broken runtime and build a fresh one.
+
+        This is the safe recovery path after a network drop or dead transport.
+        It never reuses the old controller (single-use by design) and never
+        claims STOPPED without a fresh GOOD readback from the new connection.
+        Refused while a profile run is active because the old controller owns it.
+        """
+        admin = self._admin(session, csrf, password)
+        async with self._mutation:
+            slot = self.slot(chamber_id)
+            if "~dup" in chamber_id:
+                return slot
+            try:
+                if slot.online and slot.runtime is not None:
+                    if slot.runtime.profile_run_active():
+                        raise ChamberSafetyError(
+                            "A profile run is active on this chamber; stop it first")
+                    old = slot.runtime
+                    slot.runtime = None
+                    slot.error = "Reconnecting; chamber state unverified"
+                    try:
+                        await old.close()
+                    except Exception as exc:
+                        slot.error = (
+                            f"Reconnect failed: old controller could not be released "
+                            f"({type(exc).__name__}: {exc}); server restart may be required")
+                        raise ChamberSafetyError(slot.error) from exc
+                if slot.source == "environment":
+                    env = self._process_env
+                else:
+                    if slot.settings is None:
+                        return slot
+                    slot.settings.validate()
+                    self._check_unique(slot.settings, ignore=chamber_id)
+                    env = self._entry_env(slot.settings, migrated=False)
+            except ChamberSafetyError as exc:
+                if slot.runtime is None and not slot.error:
+                    slot.error = str(exc)
+                self._audit(admin, "chamber.reconnect", "DENIED",
+                            chamber_id=chamber_id, detail=str(exc))
+                raise
+            except Exception as exc:
+                detail = f"{type(exc).__name__}: {exc}"
+                if slot.runtime is None:
+                    slot.error = detail
+                self._audit(admin, "chamber.reconnect", "DENIED",
+                            chamber_id=chamber_id, detail=detail)
+                raise
+            await self._connect_slot(slot, env)
+            self._audit(admin, "chamber.reconnect", "SUCCESS" if slot.online else "FAILED",
+                        chamber_id=chamber_id, detail=slot.error)
+            return slot
+
     async def remove(self, session, csrf, password: str, chamber_id: str) -> None:
         """STOP, verify STOPPED, close and forget one chamber."""
         admin = self._admin(session, csrf, password)

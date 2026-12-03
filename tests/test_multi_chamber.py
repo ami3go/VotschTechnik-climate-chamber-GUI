@@ -404,6 +404,92 @@ class RegistryTests(unittest.TestCase):
                 self.assertRaisesRegex(ChamberSafetyError, "At most 1"):
             self.add(registry, ChamberSettings(chamber_type="simulator", chamber_id="s2"))
 
+    def test_reconnect_recovers_an_online_chamber_after_transport_drop(self):
+        class BreakableBackend(FakeBackend):
+            def __init__(self, chamber_id: str):
+                super().__init__(chamber_id)
+                self.broken = False
+
+            def _check(self):
+                if self.broken:
+                    raise ConnectionError("simulated network drop")
+
+            def read_status(self):
+                self._check()
+                return super().read_status()
+
+            def start(self):
+                self._check()
+                return super().start()
+
+            def stop(self):
+                self._check()
+                return super().stop()
+
+            def set_temperature(self, target_c: float):
+                self._check()
+                return super().set_temperature(target_c)
+
+        current: list[BreakableBackend] = []
+        self.adapters.register(AdapterSpec(
+            "breakable", "Breakable simulator", False,
+            lambda ctx: current.append(BreakableBackend(ctx.config.chamber_id)) or current[-1]))
+        registry = self.registry()
+        slot = self.add(registry, ChamberSettings(chamber_type="breakable",
+                                                  chamber_id="brk-1", label="Breakable"))
+        self.assertTrue(slot.online)
+        runtime = registry.get("brk-1")
+        token = runtime.manager.claim_operator("brk-1", "op")
+        runtime.manager.set_temperature("brk-1", 30.0, operator_token=token)
+        runtime.manager.start("brk-1", operator_token=token)
+        self.assertEqual(runtime.manager.status("brk-1").operation_state, OperationState.RUNNING)
+
+        # Simulate a transport drop: the next command fails, latching the controller.
+        current[-1].broken = True
+        with self.assertRaises(Exception):
+            runtime.manager.set_temperature("brk-1", 31.0, operator_token=token)
+        health = runtime.manager.health("brk-1")
+        self.assertTrue(health.stop_latched)
+        self.assertIn(health.state, ("UNKNOWN", "FAULT"))
+
+        # STOP cannot be verified over the broken transport, matching the 28 Nov symptom.
+        with self.assertRaises(Exception):
+            runtime.manager.stop("brk-1")
+
+        # Admin recovery builds a fresh controller/backend; it must not reuse the old one.
+        reconnected = self.await_(registry.reconnect(
+            self.admin.session, self.admin.csrf, PASSWORD, "brk-1"))
+        self.assertTrue(reconnected.online)
+        fresh = registry.get("brk-1")
+        self.assertIsNot(fresh, runtime)
+        fresh_health = fresh.manager.health("brk-1")
+        self.assertTrue(fresh_health.connected)
+        # The old controller was never verified STOPPED, so the durable lease
+        # preserves uncertainty. Recovery restores transport but must not fake
+        # VERIFIED_STOPPED; a fresh readback + explicit reconcile clears it.
+        self.assertTrue(fresh_health.stop_latched)
+        self.assertEqual(fresh_health.state, "UNKNOWN")
+        fresh.manager.reconcile_stop("brk-1")
+        reconciled = fresh.manager.health("brk-1")
+        self.assertFalse(reconciled.stop_latched)
+        self.assertEqual(reconciled.state, "VERIFIED_STOPPED")
+
+    def test_reconnect_refuses_active_profile_run_and_allows_offline_retry(self):
+        registry = self.registry()
+        self.add(registry, ChamberSettings(chamber_type="simulator", chamber_id="busy-2"))
+        with patch.object(registry.get("busy-2"), "profile_run_active", return_value=True), \
+                self.assertRaisesRegex(ChamberSafetyError, "profile run is active"):
+            self.await_(registry.reconnect(self.admin.session, self.admin.csrf, PASSWORD, "busy-2"))
+        self.assertTrue(registry.has("busy-2"))
+
+        # Reconnect also recovers an offline catalogue chamber (same as retry).
+        slot = self.add(registry, physical_settings(chamber_type="unreachable"))
+        self.assertFalse(slot.online)
+        self.adapters._specs["unreachable"] = physical_spec("unreachable")
+        again = self.await_(registry.reconnect(
+            self.admin.session, self.admin.csrf, PASSWORD, "hw-1"))
+        self.assertTrue(again.online)
+
 
 class RuntimeIsolationTests(unittest.TestCase):
     def test_one_chamber_environment_never_leaks_into_another(self):

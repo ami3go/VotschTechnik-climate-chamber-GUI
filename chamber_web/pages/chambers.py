@@ -154,6 +154,23 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
             await guarded("Reconnect", op)
             render_tiles.refresh()
 
+        async def reconnect_online(chamber_id: str) -> None:
+            password = await confirm_password(
+                f"Reconnect chamber {chamber_id}?",
+                "Recovery action: closes the current controller and builds a fresh "
+                "connection. It never reuses the old controller and never claims "
+                "STOPPED without a fresh verified readback. Refused while a profile "
+                "run is active.")
+            if password is None:
+                return
+            async def op():
+                session, csrf = admin_tokens()
+                slot = await registry.reconnect(session, csrf, password, chamber_id)
+                ui.notify("Reconnected" if slot.online else f"Reconnect incomplete: {slot.error}",
+                          color="positive" if slot.online else "warning", multi_line=True)
+            await guarded("Reconnect", op)
+            render_tiles.refresh()
+
         @ui.refreshable
         def render_tiles() -> None:
             current = selected_id()
@@ -173,12 +190,34 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
                         ui.label(f"Mode: {mode} · source: {slot.source}").classes("text-xs")
                         ui.label(state).classes(f"text-sm {colour}")
                         ui.label(temperature).classes("text-sm")
+                        health_reason = ""
+                        if slot.online and slot.runtime is not None:
+                            try:
+                                health = slot.runtime.manager.health(slot.chamber_id)
+                                unhealthy = bool(
+                                    (not health.connected)
+                                    or health.state in ("UNKNOWN", "FAULT", "DISCONNECTED", "STOP_REQUESTED")
+                                    or (health.stop_latched and health.state != "VERIFIED_STOPPED")
+                                )
+                                if unhealthy:
+                                    health_reason = f"Controller: {health.state}" + (
+                                        f" — {health.reason}" if health.reason else "")
+                            except Exception:
+                                unhealthy = True
+                                health_reason = "Controller health unavailable"
+                        if health_reason:
+                            ui.label(health_reason).classes("text-xs text-orange-9")
                         with ui.row().classes("gap-1"):
                             if slot.online:
                                 ui.button("Open", icon="dashboard",
                                           on_click=lambda c=slot.chamber_id: open_chamber(c)).props(
                                               "unelevated no-caps dense").mark(
                                                   f"open-{slot.chamber_id}")
+                            if is_admin and slot.online and unhealthy:
+                                ui.button("Reconnect", icon="refresh",
+                                          on_click=lambda c=slot.chamber_id: reconnect_online(c)).props(
+                                              "outline no-caps dense").mark(
+                                                  f"reconnect-{slot.chamber_id}")
                             if is_admin and not slot.online and slot.settings is not None:
                                 ui.button("Reconnect", icon="refresh",
                                           on_click=lambda c=slot.chamber_id: retry(c)).props(
