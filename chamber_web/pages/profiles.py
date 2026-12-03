@@ -26,7 +26,8 @@ from chamber_web.persistence.profiles import (
     ProfileConflictError, ProfileNotFoundError, ProfileStore,
 )
 from chamber_web.pages.profile_tree import (
-    FOLDER_KINDS, LIB_LABEL, LIB_ROOT, AUTO_LABEL, automotive_nodes, folder_choices,
+    FOLDER_KINDS, LIB_LABEL, LIB_ROOT, AUTO_LABEL, add_search_keys, automotive_nodes,
+    folder_choices,
     folder_node_id, index_nodes, library_nodes, node_path, profile_node_id,
 )
 from chamber_web.libraries.registry import default_library_registry
@@ -483,10 +484,15 @@ def profiles_page() -> None:
     # The standards library is a plugin; the page works without it.
     library = _automotive_library()
     standards = library.standards() if library is not None else ()
-    methods = {item.id: item for item in (library.methods() if library is not None else ())}
+    extracted = library.methods() if library is not None else ()
+    generic = library.generic_methods() if library is not None else ()
+    methods = {item.id: item for item in (*extracted, *generic)}
+    extracted_count = len(extracted)
+    generic_by_standard = library.generic_methods_by_standard() if library is not None else {}
+    generic_ids = {i for ids in generic_by_standard.values() for i in ids}
     partial_ids = library.partial_method_ids if library is not None else frozenset()
     standards_by_id = {item.id: item for item in standards}
-    automotive_root = automotive_nodes(standards, methods, partial_ids)
+    automotive_root = automotive_nodes(standards, methods, partial_ids, generic_by_standard)
     if library is None:
         automotive_root["label"] += " — unavailable (see Plugins)"
 
@@ -496,7 +502,7 @@ def profiles_page() -> None:
         require_read()
         library_root = library_nodes(service.folders(), service.all_profiles(),
                                      service.placements())
-        tree.props["nodes"] = [library_root, automotive_root]
+        tree.props["nodes"] = add_search_keys([library_root, automotive_root])
         by_id, parent_of = index_nodes(tree.props["nodes"])
         if selected_node not in by_id:
             selected_node = None
@@ -584,7 +590,9 @@ def profiles_page() -> None:
                 "Click a folder to open it; double-click a profile or a library method "
                 "to load it into the editor. "
                 f"{AUTO_LABEL}: {len(standards)} researched standards · "
-                f"{len(methods)} extracted method variants. Library templates themselves "
+                f"{extracted_count} extracted method variants · "
+                f"{len(methods) - extracted_count} generic test-family profiles. "
+                "Library templates themselves "
                 "never run: save one under your own name to get a regular profile you can "
                 "change and run — temperature steps only, not a qualified standard test.")
             return
@@ -603,8 +611,11 @@ def profiles_page() -> None:
                                   "Double-click or Load into editor to see every step.")
         elif kind == "auto-root":
             details_text.set_text(
-                f"{len(standards)} researched standards · {len(methods)} extracted method "
-                "variants, grouped by category and standard. Pick a method and load it into "
+                f"{len(standards)} researched standards · {extracted_count} extracted method "
+                f"variants · {len(methods) - extracted_count} generic test-family profiles "
+                "(standards without a public numeric schedule: every value comes from the "
+                "controlling document), grouped by category and standard. Pick one and load "
+                "it into "
                 "the editor to see every step. Save it under your own name to get a regular "
                 "profile you can change and run. Library templates themselves never run, and "
                 "a saved profile is temperature steps only — not a qualified standard test.")
@@ -1057,7 +1068,10 @@ def profiles_page() -> None:
         else:
             recipe = library.recipe_for(candidate.id)
             coverage_label.set_text(
-                "Set the method parameters below (values from the source are pre-filled; "
+                ("GENERIC test-family profile: this standard publishes no numeric schedule, "
+                 "so every value is empty — take each one from the controlling document. "
+                 if candidate.id in generic_ids else "")
+                + "Set the method parameters below (values from the source are pre-filled; "
                 "blank ones are required), then Load into editor. "
                 + (("Not represented: " + recipe.not_represented) if recipe.not_represented
                    else ""))
@@ -1352,6 +1366,10 @@ def profiles_page() -> None:
                         "outlined dense clearable").classes("w-full")
                     tree = ui.tree([], on_select=tree_selected).props(
                         "no-selection-unset dense").classes("pf-tree w-full")
+                    # Match a node's whole path (folder / standard › method), not
+                    # just its own label; "search" is lower-cased server-side.
+                    tree.props(':filter-method="(node, f) => (node.search || '
+                               "node.label || '').includes(String(f).toLowerCase())\"")
                     tree.add_slot("default-header", _TREE_HEADER)
                     # Listen on the stable tree root: the row content is re-created
                     # when the first click selects it, so a row-level listener misses

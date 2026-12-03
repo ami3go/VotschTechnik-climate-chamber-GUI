@@ -40,6 +40,11 @@ def test_bundled_automotive_library_loads_with_its_data():
     library = registry.library("automotive")
     assert len(library.standards()) > 50 and len(library.methods()) > 40
     assert library.partial_method_ids
+    # Standards without extracted methods get generic family profiles.
+    generic = {m.id for m in library.generic_methods()}
+    grouped = library.generic_methods_by_standard()
+    assert generic and generic == {i for ids in grouped.values() for i in ids}
+    assert not generic & {m.id for m in library.methods()}
 
 
 def test_old_module_paths_are_aliases_of_the_plugin():
@@ -53,6 +58,11 @@ def test_old_module_paths_are_aliases_of_the_plugin():
     assert automotive_profile_templates is templates
     assert automotive_parametric_profiles is parametric
     assert automotive_partial_profiles is partial
+
+
+def test_generic_method_hooks_must_come_together():
+    with pytest.raises(LibraryError, match="both"):
+        dataclasses.replace(_automotive_spec(), generic_methods_by_standard=None)
 
 
 def test_every_library_draft_is_checked_by_the_host():
@@ -127,7 +137,8 @@ def test_profiles_page_works_without_the_library():
 def test_gui_imports_plugin_packages_only_through_aliases():
     allowed = {"adapters/votsch.py", "services/automotive_profile_templates.py",
                "services/automotive_parametric_profiles.py",
-               "services/automotive_partial_profiles.py"}
+               "services/automotive_partial_profiles.py",
+               "services/automotive_family_profiles.py"}
     root = ROOT / "chamber_web"
     for file in root.rglob("*.py"):
         if file.relative_to(root).as_posix() in allowed:

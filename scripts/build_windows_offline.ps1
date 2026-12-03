@@ -197,6 +197,7 @@ try {
         "--hidden-import", "chamber_library_automotive.library",
         "--hidden-import", "chamber_library_automotive.templates",
         "--hidden-import", "chamber_library_automotive.parametric",
+        "--hidden-import", "chamber_library_automotive.family",
         "--hidden-import", "chamber_library_automotive.partial",
         "--hidden-import", "chamber_web.adapters.registry"
     )

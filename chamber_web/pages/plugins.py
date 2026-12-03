@@ -102,8 +102,10 @@ def library_rows(libraries, *, entry_points=None) -> list[PluginRow]:
     rows = []
     for spec in libraries.available():
         try:
-            counts = f"{len(tuple(spec.standards()))} standards · " \
-                     f"{len(tuple(spec.methods()))} methods. "
+            generic = len(tuple(spec.generic_methods())) if spec.generic_methods else 0
+            counts = (f"{len(tuple(spec.standards()))} standards · "
+                      f"{len(tuple(spec.methods()))} methods · "
+                      f"{generic} generic test-family profiles. ")
         except Exception as exc:  # a broken library must not break this page
             counts = f"Could not read contents ({type(exc).__name__}). "
         rows.append(PluginRow(key=spec.key, label=spec.label, status="loaded",

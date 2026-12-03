@@ -62,6 +62,10 @@ class ProfileLibrarySpec:
     partial_method_ids: frozenset = frozenset()
     assess_partial_coverage: Callable[..., Any] | None = None
     partial_candidate_draft: Callable[..., Any] | None = None
+    # Optional generic test-family methods for standards without extracted ones:
+    # method records, and {standard id: (method id, ...)}.
+    generic_methods: Callable[[], Any] | None = None
+    generic_methods_by_standard: Callable[[], Any] | None = None
     description: str = ""
     # Set by the HOST from installed metadata, never trusted from the plugin.
     source: str = "plugin"
@@ -86,6 +90,9 @@ class ProfileLibrarySpec:
         if self.partial_method_ids and not (callable(self.assess_partial_coverage)
                                             and callable(self.partial_candidate_draft)):
             raise LibraryError("Partial methods need coverage and draft functions")
+        generic = (self.generic_methods, self.generic_methods_by_standard)
+        if any(item is not None for item in generic) and not all(map(callable, generic)):
+            raise LibraryError("Generic methods need both the records and the standard map")
 
 
 def _checked(draft):
@@ -111,6 +118,14 @@ class ProfileLibrary:
 
     def methods(self):
         return tuple(self.spec.methods())
+
+    def generic_methods(self):
+        return tuple(self.spec.generic_methods()) if self.spec.generic_methods else ()
+
+    def generic_methods_by_standard(self):
+        if self.spec.generic_methods_by_standard is None:
+            return {}
+        return dict(self.spec.generic_methods_by_standard())
 
     def recipe_for(self, method_id: str):
         return self.spec.recipe_for(method_id)

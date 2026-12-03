@@ -66,8 +66,10 @@ def _count_profiles(nodes: Iterable[dict]) -> int:
                for n in nodes)
 
 
-def method_status(method, partial_ids) -> tuple[str, str]:
+def method_status(method, partial_ids, generic_ids=frozenset()) -> tuple[str, str]:
     """(badge, tone) for an automotive method leaf."""
+    if method.id in generic_ids:
+        return "generic", "generic"
     if method.can_make_draft:
         return "ready", "ok"
     if method.id in partial_ids:
@@ -75,7 +77,11 @@ def method_status(method, partial_ids) -> tuple[str, str]:
     return "parameters", "param"
 
 
-def automotive_nodes(standards, methods: dict, partial_ids) -> dict:
+def automotive_nodes(standards, methods: dict, partial_ids,
+                     generic: dict[str, tuple[str, ...]] | None = None) -> dict:
+    """``generic``: standard id -> generic test-family method ids (no extracted methods)."""
+    generic = generic or {}
+    generic_ids = frozenset(i for ids in generic.values() for i in ids)
     categories: dict[str, list] = {}
     for record in standards:
         categories.setdefault(record.category or "Other", []).append(record)
@@ -84,13 +90,14 @@ def automotive_nodes(standards, methods: dict, partial_ids) -> dict:
         std_nodes = []
         for record in records:
             leaves = []
-            for method_id in record.method_ids:
+            for method_id in record.method_ids or generic.get(record.id, ()):
                 method = methods.get(method_id)
                 if method is None:
                     continue
-                badge, tone = method_status(method, partial_ids)
+                badge, tone = method_status(method, partial_ids, generic_ids)
                 leaves.append({"id": method_node_id(record.id, method_id),
-                               "label": f"{method_id} · {method.method}",
+                               "label": (method.method if method_id in generic_ids
+                                         else f"{method_id} · {method.method}"),
                                "kind": "method", "icon": "thermostat",
                                "tone": tone, "badge": badge})
             std_nodes.append({"id": "std:" + record.id, "label": record.standard,
@@ -158,3 +165,16 @@ def folder_choices(folders, *, exclude_subtree_of: str | None = None) -> dict[st
             continue
         options[folder.folder_id] = " › ".join([LIB_LABEL, *path(folder)])
     return options
+
+
+def add_search_keys(roots: list[dict]) -> list[dict]:
+    """Give every node its full path as filter text, so filtering by a folder or
+    standard name also shows everything inside it."""
+    def walk(node: dict, path: str) -> None:
+        here = f"{path} {node['label']}".strip()
+        node["search"] = here.casefold()
+        for child in node.get("children", ()):
+            walk(child, here)
+    for root in roots:
+        walk(root, "")
+    return roots

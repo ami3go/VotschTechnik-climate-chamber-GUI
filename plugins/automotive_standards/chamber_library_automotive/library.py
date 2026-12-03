@@ -5,7 +5,7 @@ from chamber_web.libraries.registry import ProfileLibrarySpec
 
 
 def library_spec() -> ProfileLibrarySpec:
-    from . import parametric, partial, templates
+    from . import family, parametric, partial, templates
     return ProfileLibrarySpec(
         key="automotive",
         label="Automotive temperature standards",
@@ -18,6 +18,8 @@ def library_spec() -> ProfileLibrarySpec:
         partial_method_ids=partial.PARTIAL_METHOD_IDS,
         assess_partial_coverage=partial.assess_partial_coverage,
         partial_candidate_draft=partial.partial_candidate_draft,
+        generic_methods=family.family_methods,
+        generic_methods_by_standard=family.family_methods_by_standard,
         description="Researched automotive temperature test standards (2026) with "
                     "extracted method templates. Templates are unapproved until reviewed.",
     )

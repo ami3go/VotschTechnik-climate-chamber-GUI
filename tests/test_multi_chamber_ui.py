@@ -205,7 +205,7 @@ async def test_admin_checks_for_plugin_updates_from_a_local_index(
     index = tmp_path / "index.json"
     index.write_text(json.dumps({"schema": 1, "plugins": {
         "votsch": {"version": "9.0.0", "notes": "test release"},
-        "automotive": {"version": "1.0.0"}}}))
+        "automotive": {"version": "1.1.0"}}}))
     # A local index keeps the check offline (no upstream request).
     monkeypatch.setenv(plugin_updates.UPDATE_INDEX_ENV, str(index))
     _application, user = await _login_admin(create_user, monkeypatch, tmp_path)
@@ -216,4 +216,4 @@ async def test_admin_checks_for_plugin_updates_from_a_local_index(
     await user.should_see("1 update available", retries=50)
     await user.should_see("votsch (driver adapter) 1.0.0 → 9.0.0: update available",
                           retries=30)
-    await user.should_see("automotive (profile library) 1.0.0: up to date", retries=30)
+    await user.should_see("automotive (profile library) 1.1.0: up to date", retries=30)

@@ -6,4 +6,4 @@ Bundled with the GUI and loaded by default; installing a newer
 Every generated draft is an UNAPPROVED template until an operator reviews it
 and saves it as a new profile (enforced by the host, not by this package).
 """
-__version__ = "1.0.0"
+__version__ = "1.1.0"
