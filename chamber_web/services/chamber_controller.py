@@ -641,8 +641,20 @@ class ChamberController:
             )
             self._poll_thread.start()
 
+    @property
+    def released(self) -> bool:
+        """True once the worker has ended and the device lease is no longer held."""
+        with self._state_lock:
+            return self._closed and not self._lease.held
+
     def disconnect(self, chamber_id: str) -> None:
-        """Fence queued control before any backend disconnect; no implicit STOP."""
+        """Fence queued control before any backend disconnect; no implicit STOP.
+
+        If the backend's disconnect raises, teardown still completes and the
+        lease is released as UNCERTAIN, then the error is raised. If the I/O
+        worker does not answer in time, the lease is kept and the call may be
+        repeated.
+        """
         self._check_id(chamber_id)
         self._poll_stop.set()
         with self._state_lock:
@@ -681,23 +693,32 @@ class ChamberController:
         # Verify again on the I/O worker AFTER every already-admitted action:
         # an in-flight START could have completed after the initial sample.
         # A failed readback must not prevent best-effort backend cleanup.
-        def close_backend() -> bool:
+        def close_backend() -> tuple[bool, Exception | None]:
             stopped_now = False
             try:
                 observed = self._require_readback(self._backend.read_status())
                 stopped_now = observed.operation_state is OperationState.STOPPED
             except Exception:
                 pass  # uncertainty is preserved in the persistent lease
-            self._backend.disconnect()
-            return stopped_now
+            try:
+                self._backend.disconnect()
+            except Exception as exc:
+                # The call returned, so no I/O is still running on this device.
+                return False, exc
+            return stopped_now, None
 
         # If an adapter hangs, retain the exclusive OS lock.
-        final_stop_readback = self._submit(
-            "disconnect", close_backend, priority=-50,
-        )
+        try:
+            final_stop_readback, failure = self._submit(
+                "disconnect", close_backend, priority=-50,
+            )
+        except BaseException:
+            with self._state_lock:
+                self._disconnecting = False  # STOP and disconnect can be retried
+            raise
         with self._state_lock:
             verified = (
-                fresh_stop and final_stop_readback and
+                failure is None and fresh_stop and final_stop_readback and
                 disconnect_generation == self._generation
             )
             self._closed = True
@@ -708,3 +729,7 @@ class ChamberController:
         if self._thread.is_alive():
             raise ChamberSafetyError("Worker still active; process lock retained")
         self._lease.close(verified_stopped=verified)
+        if failure is not None:
+            raise ChamberConnectionError(
+                "Backend disconnect failed; device lease released as UNCERTAIN"
+            ) from failure

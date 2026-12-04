@@ -17,6 +17,7 @@ from chamber_web.hil.chamber_settings import ChamberSettings
 from chamber_web.hil.physical import HARD_MAX_C, HARD_MIN_C, MAX_ENVELOPE_SPAN_C
 from chamber_web.security.auth import AuthenticationError, AuthorizationError, Role
 from chamber_web.security.guards import Permission
+from chamber_web.services.dashboard import DashboardView
 from chamber_web.security.nicegui import (
     active_tokens, current_actor, require_authenticated_page, require_browser_permission,
 )
@@ -39,6 +40,44 @@ def _tile_status(slot) -> tuple[str, str, str]:
     state = f"{view.operation_state.value} · {view.quality.value}"
     colour = "text-green-8" if view.quality.value == "GOOD" else "text-orange-9"
     return state, temperature, colour
+
+
+class _OfflineTelemetry:
+    """Header telemetry for a chamber with no runtime: always unverified."""
+
+    def __init__(self, chamber_id: str):
+        self.chamber_id = chamber_id
+
+    def view(self) -> DashboardView:
+        return DashboardView(self.chamber_id, error="Chamber offline")
+
+
+def watch_chamber_runtime(registry, chamber_id: str, *, reload: bool = True) -> None:
+    """Act once an open page's chamber has a new runtime.
+
+    Pages bind their services when they load, so without this their controls,
+    including STOP, would keep targeting the closed connection. A page that may
+    hold unsaved edits passes ``reload=False`` and asks the user instead.
+    """
+    bound = registry.slot(chamber_id).runtime
+    told: list[bool] = []
+
+    def check() -> None:
+        try:
+            slot = registry.slot(chamber_id)
+        except ChamberSafetyError:
+            return
+        if not slot.online or slot.runtime is bound or told:
+            return
+        told.append(True)
+        if reload:
+            ui.navigate.reload()
+        else:
+            ui.notify("This chamber was reconnected. Save your work and reload the "
+                      "page; run controls here use the old connection.",
+                      color="warning", multi_line=True, timeout=0, close_button="Close")
+
+    ui.timer(1.0, check)
 
 
 def render_chamber_selector(registry_provider: Callable, selected_id: Callable[[], str],
@@ -141,16 +180,26 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
                 ui.notify(f"Chamber {chamber_id} removed", color="positive")
                 render_tiles.refresh()
 
-        async def retry(chamber_id: str) -> None:
-            password = await confirm_password(f"Reconnect chamber {chamber_id}?",
-                                              "Validates the entry again and connects.")
+        async def reconnect(chamber_id: str) -> None:
+            password = await confirm_password(
+                f"Reconnect chamber {chamber_id}?",
+                "Checks the settings, tries STOP over any old connection, closes it "
+                "and connects again. STOPPED is never assumed without a fresh "
+                "verified reading. Refused while a profile run is active.")
             if password is None:
                 return
             async def op():
                 session, csrf = admin_tokens()
-                slot = await registry.retry(session, csrf, password, chamber_id)
-                ui.notify("Connected" if slot.online else f"Still offline: {slot.error}",
-                          color="positive" if slot.online else "warning", multi_line=True)
+                slot = await registry.reconnect(session, csrf, password, chamber_id)
+                if not slot.online:
+                    ui.notify(f"Still offline: {slot.error}", color="warning",
+                              multi_line=True)
+                elif registry.needs_recovery(slot):
+                    ui.notify("Connection rebuilt, but STOP is not yet verified. "
+                              "Check the chamber, then reconcile STOP under Admin.",
+                              color="warning", multi_line=True)
+                else:
+                    ui.notify("Connected", color="positive")
             await guarded("Reconnect", op)
             render_tiles.refresh()
 
@@ -173,23 +222,32 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
                         ui.label(f"Mode: {mode} · source: {slot.source}").classes("text-xs")
                         ui.label(state).classes(f"text-sm {colour}")
                         ui.label(temperature).classes("text-sm")
+                        health_reason = registry.needs_recovery(slot)
+                        if health_reason:
+                            ui.label(health_reason).classes("text-xs text-orange-9")
                         with ui.row().classes("gap-1"):
                             if slot.online:
                                 ui.button("Open", icon="dashboard",
                                           on_click=lambda c=slot.chamber_id: open_chamber(c)).props(
                                               "unelevated no-caps dense").mark(
                                                   f"open-{slot.chamber_id}")
-                            if is_admin and not slot.online and slot.settings is not None:
+                            if is_admin and (health_reason or slot.recoverable):
                                 ui.button("Reconnect", icon="refresh",
-                                          on_click=lambda c=slot.chamber_id: retry(c)).props(
-                                              "outline no-caps dense")
+                                          on_click=lambda c=slot.chamber_id: reconnect(c)).props(
+                                              "outline no-caps dense").mark(
+                                                  f"reconnect-{slot.chamber_id}")
                             if is_admin and slot.removable:
                                 ui.button("Remove", icon="delete",
                                           on_click=lambda c=slot.chamber_id: remove(c)).props(
                                               "flat no-caps dense color=negative").mark(
                                                   f"remove-{slot.chamber_id}")
 
-        with page_frame("/chambers", dashboard_provider(), title="Chambers"):
+        try:
+            service = dashboard_provider()
+        except ChamberSafetyError:
+            # No chamber is online. This page must still open so one can be recovered.
+            service = _OfflineTelemetry(selected_id())
+        with page_frame("/chambers", service, title="Chambers"):
             ui.label("Chambers controlled by this server").classes("panel-heading")
             ui.label("Each chamber has its own connection, STOP fencing, safety envelope "
                      "and watchdog. STOP on one chamber never affects another. The web STOP "
