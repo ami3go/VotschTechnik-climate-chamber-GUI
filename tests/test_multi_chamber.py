@@ -26,7 +26,7 @@ from chamber_web.hil.chamber_catalog import load_catalog, save_catalog
 from chamber_web.hil.chamber_settings import ChamberSettings
 from chamber_web.security.auth import AuthenticationError, AuthorizationError, SecurityStore
 from chamber_web.security.deployment import DeploymentPolicy
-from chamber_web.composition.chamber_registry import ChamberRegistry
+from chamber_web.composition.chamber_registry import DEFAULT_SIMULATOR_ID, ChamberRegistry
 
 PASSWORD = "StrongAdminPassword#1"
 
@@ -346,15 +346,42 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(states, {"good": True, "bad": False})
         self.assertIn("Unsupported", registry.slot("bad").error)
 
-    def test_all_offline_catalogue_still_starts_on_the_labelled_simulator(self):
+    def test_all_offline_catalogue_starts_offline_without_a_substitute_simulator(self):
         save_catalog([physical_settings(chamber_type="unreachable")],
                      self.root / "chambers.json")
         registry = self.registry()
         states = {s.chamber_id: (s.online, s.source) for s in registry.slots()}
-        self.assertEqual(states, {"hw-1": (False, "catalogue"),
-                                  "demo-chamber": (True, "default")})
-        self.assertEqual(registry.default_id(), "demo-chamber")
-        self.assertFalse(registry.get("demo-chamber").is_physical)
+        self.assertEqual(states, {"hw-1": (False, "catalogue")})
+        self.assertFalse(registry.any_online)
+        self.assertEqual(registry.online(), ())
+        self.assertEqual(registry.default_id(), "hw-1")
+        self.assertIn("No chamber is online", registry.offline_summary())
+        self.assertIn("no route", registry.offline_summary())
+        with self.assertRaisesRegex(ChamberSafetyError, "offline"):
+            registry.get("hw-1")
+        # Recovery without a restart once the chamber is reachable again.
+        self.adapters._specs["unreachable"] = physical_spec("unreachable")
+        again = self.await_(registry.retry(self.admin.session, self.admin.csrf, PASSWORD, "hw-1"))
+        self.assertTrue(again.online)
+        self.assertTrue(registry.any_online)
+        self.assertEqual(registry.offline_summary(), "")
+        self.assertNotIn(DEFAULT_SIMULATOR_ID, {s.chamber_id for s in registry.slots()})
+
+    def test_unreadable_catalogue_starts_offline_without_a_substitute_simulator(self):
+        (self.root / "chambers.json").write_text("{not json", encoding="utf-8")
+        registry = self.registry()
+        self.assertEqual(registry.slots(), ())
+        self.assertFalse(registry.any_online)
+        self.assertEqual(registry.default_id(), "")
+        self.assertIn("catalogue", registry.offline_summary())
+        with self.assertRaisesRegex(ChamberSafetyError, "not configured"):
+            registry.get(DEFAULT_SIMULATOR_ID)
+
+    def test_fresh_installation_still_gets_the_labelled_simulator(self):
+        registry = self.registry()
+        slot = registry.slot(DEFAULT_SIMULATOR_ID)
+        self.assertEqual((slot.online, slot.source), (True, "default"))
+        self.assertFalse(registry.get(DEFAULT_SIMULATOR_ID).is_physical)
 
     def test_remove_stops_verifies_and_forgets(self):
         registry = self.registry()

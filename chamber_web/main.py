@@ -32,6 +32,7 @@ from .composition.group_runs import GroupRunService
 from .security.nicegui import (active_tokens, cookie_secret, current_actor, deployment_policy,
                                get_security, logout, require_authenticated_page)
 from .security.auth import AuthenticationError, AuthorizationError, Role, SecurityProfile
+from .services.dashboard import DashboardView
 from .services.run_readers import RunExportService, RunStoreReader
 from .ui_pages import (NavigationContext, install_header_extension,
                        install_navigation_resolver, register_pages,
@@ -99,14 +100,43 @@ def chamber_runtime(chamber_id: str | None = None) -> ChamberRuntime:
     return _REGISTRY.get(resolve_chamber_id(chamber_id))
 
 
+def chamber_online(chamber_id: str | None = None) -> bool:
+    """True when the (selected) chamber is connected and may be used by pages."""
+    return _REGISTRY.has(resolve_chamber_id(chamber_id))
+
+
+class OfflineChamberService:
+    """Read-only page-frame stand-in for an offline chamber: no I/O, no control.
+
+    A configured chamber that is not connected is shown OFFLINE with its
+    reason; it is never replaced by a simulator.
+    """
+
+    def __init__(self, chamber_id: str):
+        self.chamber_id = chamber_id
+
+    def view(self) -> DashboardView:
+        if self.chamber_id:
+            try:
+                reason = _REGISTRY.slot(self.chamber_id).error or "not connected"
+            except ChamberSafetyError as exc:
+                reason = str(exc)
+            message = f"OFFLINE — chamber {self.chamber_id!r}: {reason}"
+        else:
+            message = "OFFLINE — " + (_REGISTRY.offline_summary() or "no chamber configured")
+        return DashboardView(chamber_id=self.chamber_id, error=message, offline=True)
+
+
 # Back-compatible names bound to the DEFAULT chamber (scripts and tests).
-_default_runtime = _REGISTRY.get(_REGISTRY.default_id())
-_dashboard_service = _default_runtime.dashboard
-_manual_service = _default_runtime.manual
-_HIL = _default_runtime.hil
-_LAB = _default_runtime.lab
-_MODE = _default_runtime.mode
-_HIL_SOURCE = _SOURCE_LABELS.get(_default_runtime.source, _default_runtime.source)
+# None when no chamber is online at start (never a substitute simulator).
+_default_runtime = _REGISTRY.get(_REGISTRY.default_id()) if _REGISTRY.any_online else None
+_dashboard_service = _default_runtime.dashboard if _default_runtime else None
+_manual_service = _default_runtime.manual if _default_runtime else None
+_HIL = _default_runtime.hil if _default_runtime else None
+_LAB = _default_runtime.lab if _default_runtime else None
+_MODE = _default_runtime.mode if _default_runtime else "offline"
+_HIL_SOURCE = (_SOURCE_LABELS.get(_default_runtime.source, _default_runtime.source)
+               if _default_runtime else "")
 
 
 def profile_execution_is_simulation(chamber_id: str | None = None) -> bool:
@@ -173,7 +203,11 @@ def get_profile_manual_guard(chamber_id: str | None = None):
 
 
 def get_dashboard_service(chamber_id: str | None = None):
-    return chamber_runtime(chamber_id).dashboard
+    """The chamber's dashboard; a read-only OFFLINE stand-in when it is offline."""
+    cid = resolve_chamber_id(chamber_id)
+    if not _REGISTRY.has(cid):
+        return OfflineChamberService(cid)
+    return _REGISTRY.get(cid).dashboard
 
 
 def get_manual_service(chamber_id: str | None = None):
@@ -206,6 +240,7 @@ def _server_navigation_context() -> NavigationContext:
         role=actor.role.value if actor else None,
         permitted_routes=frozenset(routes) if actor else frozenset(),
         physical_hil=_selected_is_physical(),
+        chamber_offline=not chamber_online(),
     )
 
 
@@ -262,6 +297,10 @@ def _panel_title(icon: str, title: str) -> None:
 @ui.page("/")
 def dashboard() -> None:
     if not require_authenticated_page():
+        return
+    if not chamber_online():
+        # No silent simulator: the Chambers page shows why it is offline.
+        ui.navigate.to("/chambers")
         return
     try:
         service = get_dashboard_service()
@@ -710,12 +749,18 @@ def admin_page() -> None:
         ui.navigate.to("/chambers")  # nothing online: recover a chamber there
         return
     # Bind this page to ONE chamber for its whole lifetime: handlers
-    # never follow a later selection change in another tab.
-    _rt = chamber_runtime(service.chamber_id)
-    watch_chamber_runtime(_REGISTRY, service.chamber_id)
+    # never follow a later selection change in another tab. With no chamber
+    # online the page still serves accounts, security and the LAN switch,
+    # and reloads with the live chamber once it is reconnected.
+    _rt = chamber_runtime(service.chamber_id) if chamber_online(service.chamber_id) else None
+    if service.chamber_id:
+        watch_chamber_runtime(_REGISTRY, service.chamber_id)
 
     async def execute_lease_action(action: str) -> None:
         if not require_authenticated_page(touch=False):
+            return
+        if _rt is None:
+            ui.notify("Chamber is offline — see the Chambers page", color="negative")
             return
         session, csrf = active_tokens()
         outcome_label.set_text(f"PENDING — {action}")
@@ -750,11 +795,16 @@ def admin_page() -> None:
         if not require_authenticated_page(touch=False):
             return
         try:
+            if _rt is None:
+                raise ChamberSafetyError("chamber offline")
             data = _rt.manual.view(active_tokens()[0], service.chamber_id)
         except Exception:
-            lease_label.set_text("Lease state: UNKNOWN")
-            health_label.set_text("Controller status unavailable")
-            outcome_label.set_text("UNKNOWN — lease status unavailable")
+            offline = _rt is None
+            lease_label.set_text("Lease state: OFFLINE" if offline else "Lease state: UNKNOWN")
+            health_label.set_text(service.view().error if offline
+                                  else "Controller status unavailable")
+            outcome_label.set_text("OFFLINE — no chamber connected" if offline
+                                   else "UNKNOWN — lease status unavailable")
             for button in (claim_button, release_button, handover_button,
                            reconcile_button):
                 button.disable()
@@ -903,7 +953,7 @@ def admin_page() -> None:
                 with ui.column().classes("gap-0"):
                     ui.label("Admin").classes("top-title")
                     ui.label(
-                        f"{_rt.mode.upper()} · Chamber administration · Signed in: {actor.username} "
+                        f"{_rt.mode.upper() if _rt else 'OFFLINE'} · Chamber administration · Signed in: {actor.username} "
                         f"({actor.role.value})").classes("top-subtitle")
                 ui.button("Sign out", icon="logout", on_click=logout).props("flat dense")
 
@@ -1138,7 +1188,8 @@ def run() -> None:
     if deployment_policy.is_lan:
         options = {"ssl_certfile": str(deployment_policy.certfile),
                    "ssl_keyfile": str(deployment_policy.keyfile)}
-    ui.run(title="Climate Chamber — server simulation" if _HIL is None
+    ui.run(title="Climate Chamber — NO CHAMBER ONLINE" if _default_runtime is None
+           else "Climate Chamber — server simulation" if _HIL is None
            else "Climate Chamber — PHYSICAL (operational mode)" if _LAB is not None and _LAB.independent_watchdog
             else "Climate Chamber — PHYSICAL (isolated lab mode)" if _LAB is not None
            else "Climate Chamber — SUPERVISED PHYSICAL HIL",

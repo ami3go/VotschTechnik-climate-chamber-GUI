@@ -30,10 +30,12 @@ def project_telemetry(view: DashboardView) -> TelemetryDisplay:
     if stamp is None or stamp.tzinfo is None:
         good = False
     identity = view.identity
-    mode = ("IDENTITY UNVERIFIED" if identity is None else
+    mode = ("OFFLINE" if view.offline else
+            "IDENTITY UNVERIFIED" if identity is None else
             "SIMULATION" if identity.is_simulation else "PHYSICAL HIL")
     identity_text = (
-        f"{identity.manufacturer} {identity.model} · {identity.backend_id} · {identity.chamber_id}"
+        f"Chamber offline · {view.chamber_id or 'none configured'}" if view.offline
+        else f"{identity.manufacturer} {identity.model} · {identity.backend_id} · {identity.chamber_id}"
         if identity else f"Identity unverified · {view.chamber_id}"
     )
     can_read_running = bool(view.capabilities and view.capabilities.supports_running_readback)
