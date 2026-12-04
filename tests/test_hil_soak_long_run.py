@@ -44,16 +44,16 @@ class SoakSessionTests(unittest.TestCase):
         self.soak.operator = self.security.login(*hil_soak.OPERATOR)
         self.soak.logged_in_at = self.clock.now
 
-    def _sample_for(self, seconds: float) -> None:
-        """Mimic hold(): sample every SAMPLE_S, then read the view as sample() does.
+    def _sample_for(self, seconds: float, step_s: float = hil_soak.SAMPLE_S) -> None:
+        """Mimic hold(): sample every ``step_s``, then read the view as sample() does.
 
         ManualControlService.view() authenticates with touch=False, so sampling
         itself never extends any session (an earlier version of this helper
         wrongly touched admin here and hid the admin expiry seen at 1815 s on the
         emulator rehearsal).
         """
-        for _ in range(int(seconds / hil_soak.SAMPLE_S)):
-            self.clock.now += hil_soak.SAMPLE_S
+        for _ in range(int(seconds / step_s)):
+            self.clock.now += step_s
             self.soak.keep_sessions_alive()
             self.security.authenticate(self.soak.admin.session, touch=False)
 
@@ -71,7 +71,10 @@ class SoakSessionTests(unittest.TestCase):
 
     def test_sessions_renewed_before_absolute_limit_for_24h_run(self):
         first_admin, first_operator = self.soak.admin, self.soak.operator
-        self._sample_for(24 * 3600)
+        # 10-minute steps (inside the 30-minute idle timeout) exercise the same
+        # 6-hourly renewals as 5 s samples: 144 instead of 17 280 iterations,
+        # each a few SQLite commits (the 5 s version ran >300 s on Windows CI).
+        self._sample_for(24 * 3600, step_s=600.0)
         self.assertNotEqual(self.soak.admin.session, first_admin.session)
         self.assertNotEqual(self.soak.operator.session, first_operator.session)
         for tokens in (self.soak.admin, self.soak.operator):
