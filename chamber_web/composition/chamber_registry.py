@@ -9,7 +9,11 @@ Sources, in order:
    migrated legacy ``chamber_settings.json``). A broken entry or an
    unreachable chamber is shown as offline and never stops the server or the
    other chambers.
-3. **default** — one simulator (``demo-chamber``) when nothing else exists.
+3. **default** — one simulator (``demo-chamber``) on a fresh installation with
+   nothing configured. It is never substituted for a configured chamber: when
+   every configured chamber is offline (or the catalogue is unreadable) the
+   server still starts, shows each chamber OFFLINE with its reason and refuses
+   control until an administrator retries or fixes it.
 
 Add/remove/retry are ADMIN actions with password re-authentication and an
 audit record. Removal never silently abandons an energized chamber: it is
@@ -130,12 +134,10 @@ class ChamberRegistry:
             self._catalogue_error = str(exc)
         for settings in entries:
             self._add_loaded(settings, migrated=migrated)
-        if not any(slot.online for slot in self._slots.values()) and \
-                DEFAULT_SIMULATOR_ID not in self._slots:
-            # Nothing usable (empty, unreadable or all-offline catalogue): keep
-            # the server and the Chambers page available on the clearly
-            # labelled simulator. Offline chambers stay listed with their
-            # reason; no physical chamber is ever substituted or contacted.
+        if not self._slots and not self._catalogue_error:
+            # Fresh installation (nothing configured): the clearly labelled
+            # simulator keeps the server usable. A configured chamber that is
+            # offline is never replaced by a simulator; it stays OFFLINE.
             settings = ChamberSettings(chamber_type="simulator",
                                        chamber_id=DEFAULT_SIMULATOR_ID,
                                        label="Simulator")
@@ -144,9 +146,6 @@ class ChamberRegistry:
             slot.runtime = self._build(slot, self._entry_env(settings, migrated=False),
                                        connect=True)
             self._slots[slot.chamber_id] = slot
-        if not any(slot.online for slot in self._slots.values()):
-            raise ChamberSafetyError(
-                self._catalogue_error or "No chamber could be configured")
 
     def _add_loaded(self, settings: ChamberSettings, *, migrated: bool) -> None:
         slot = ChamberSlot(settings.chamber_id, settings.chamber_type,
@@ -200,11 +199,27 @@ class ChamberRegistry:
     def catalogue_error(self) -> str:
         return self._catalogue_error
 
+    @property
+    def any_online(self) -> bool:
+        return any(slot.online for slot in self.slots())
+
+    def offline_summary(self) -> str:
+        """Why no chamber can be controlled; empty while one is online."""
+        if self.any_online:
+            return ""
+        if self._catalogue_error:
+            return f"Chamber catalogue problem: {self._catalogue_error}"
+        reasons = [f"{s.label or s.chamber_id}: {s.error or 'not connected'}"
+                   for s in self.slots()]
+        return "No chamber is online. " + "; ".join(reasons)
+
     def default_id(self) -> str:
+        """First online chamber; else the first configured one (offline); else ''."""
         online = self.online()
         if online:
             return online[0].chamber_id
-        return self.slots()[0].chamber_id
+        slots = self.slots()
+        return slots[0].chamber_id if slots else ""
 
     def has(self, chamber_id: str) -> bool:
         with self._lock:

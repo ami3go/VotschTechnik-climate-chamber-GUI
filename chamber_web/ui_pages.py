@@ -40,9 +40,13 @@ class NavigationContext:
     )
     # Set only by the server composition root from its launch-time HIL authorization.
     physical_hil: bool = False
+    # The selected chamber is configured but not connected (no simulator stands in).
+    chamber_offline: bool = False
 
     @property
     def mode_label(self) -> str:
+        if self.chamber_offline:
+            return "chamber offline"
         return "supervised physical HIL" if self.physical_hil else "simulation only"
 
     @property
@@ -92,9 +96,12 @@ def render_navigation(active: str, *, context: NavigationContext | None = None) 
         ).classes("nav-active" if destination == active else ""):
             ui.label(title).classes("nav-text")
     ui.label("Climate Chamber | G02-B\n" + (
-        "Supervised physical HIL" if context.physical_hil else "Server-side simulation only"
+        "Chamber OFFLINE — no control" if context.chamber_offline
+        else "Supervised physical HIL" if context.physical_hil
+        else "Server-side simulation only"
     )).classes("side-note whitespace-pre-line").props(
-        'aria-label="Physical chamber status"' if context.physical_hil
+        'aria-label="Chamber offline status"' if context.chamber_offline
+        else 'aria-label="Physical chamber status"' if context.physical_hil
         else 'aria-label="Simulated chamber status"')
     ui.label(context.label).classes("side-note access-label")
 

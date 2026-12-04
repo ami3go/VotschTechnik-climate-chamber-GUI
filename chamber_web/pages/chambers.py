@@ -157,6 +157,16 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
         @ui.refreshable
         def render_tiles() -> None:
             current = selected_id()
+            if not registry.any_online:
+                # Refreshed with the tiles: disappears once a Retry succeeds.
+                with ui.row().classes("items-center gap-2 no-wrap w-full").mark(
+                        "no-chamber-online"):
+                    ui.icon("portable_wifi_off", color="negative").classes("text-2xl")
+                    ui.label("NO CHAMBER ONLINE — control is unavailable. "
+                             + ("Fix the chamber catalogue file, then restart the server."
+                                if registry.catalogue_error else
+                                "An administrator can Reconnect or fix a chamber below.")
+                             ).classes("text-negative font-bold")
             with ui.row().classes("w-full gap-3 flex-wrap"):
                 for slot in registry.slots():
                     state, temperature, colour = _tile_status(slot)
