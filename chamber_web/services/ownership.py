@@ -53,6 +53,11 @@ class DeviceLease:
         self.generation = 0
         self.needs_reconciliation = True
 
+    @property
+    def held(self) -> bool:
+        """True while this object holds the process lock or its lease record."""
+        return self._locked or self._db is not None
+
     def acquire(self) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
         path = self.directory / (self.chamber_id + ".lock")

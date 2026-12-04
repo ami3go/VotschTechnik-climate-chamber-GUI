@@ -23,7 +23,9 @@ from .adapters.votsch import discover_votsch_chambers
 from .domain.chamber import ChamberSafetyError
 from .hil.lab_mode import LabMode
 from .hil.supervised_profile import SupervisedProfileRuntime
-from .pages.chambers import register_chambers_page, render_chamber_selector
+from .pages.chambers import (
+    register_chambers_page, render_chamber_selector, watch_chamber_runtime,
+)
 from .composition.chamber_registry import ChamberRegistry
 from .composition.chamber_runtime import ChamberRuntime
 from .composition.group_runs import GroupRunService
@@ -261,10 +263,15 @@ def _panel_title(icon: str, title: str) -> None:
 def dashboard() -> None:
     if not require_authenticated_page():
         return
-    service = get_dashboard_service()
+    try:
+        service = get_dashboard_service()
+    except ChamberSafetyError:
+        ui.navigate.to("/chambers")  # nothing online: recover a chamber there
+        return
     # Bind this page to ONE chamber for its whole lifetime: handlers
     # never follow a later selection change in another tab.
     _rt = chamber_runtime(service.chamber_id)
+    watch_chamber_runtime(_REGISTRY, service.chamber_id)
 
     def scroll_to(section: str) -> None:
         # Section names are fixed in this module, never user-controlled.
@@ -697,10 +704,15 @@ def admin_page() -> None:
     if actor is None or actor.role not in (Role.ADMIN, Role.OPERATOR):
         ui.navigate.to("/")
         return
-    service = get_dashboard_service()
+    try:
+        service = get_dashboard_service()
+    except ChamberSafetyError:
+        ui.navigate.to("/chambers")  # nothing online: recover a chamber there
+        return
     # Bind this page to ONE chamber for its whole lifetime: handlers
     # never follow a later selection change in another tab.
     _rt = chamber_runtime(service.chamber_id)
+    watch_chamber_runtime(_REGISTRY, service.chamber_id)
 
     async def execute_lease_action(action: str) -> None:
         if not require_authenticated_page(touch=False):

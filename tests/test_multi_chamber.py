@@ -491,6 +491,160 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(again.online)
 
 
+class ReconnectFailureTests(unittest.TestCase):
+    """Reconnect when closing or reopening the connection goes wrong."""
+
+    tearDown = RegistryTests.tearDown
+    await_ = RegistryTests.await_
+    registry = RegistryTests.registry
+    add = RegistryTests.add
+
+    def setUp(self):
+        RegistryTests.setUp(self)
+        faults = self.faults = {"connect": False, "disconnect": False, "hang": None}
+        built = self.built = []
+
+        class Faulty(FakeBackend):
+            def connect(self):
+                if faults["connect"]:
+                    raise ConnectionError("network still down")
+                super().connect()
+
+            def disconnect(self):
+                if faults["disconnect"]:
+                    raise ConnectionError("disconnect failed")
+                super().disconnect()
+
+            def read_status(self):
+                if faults["hang"] is not None:
+                    faults["hang"].wait()
+                return super().read_status()
+
+        self.adapters.register(AdapterSpec(
+            "faulty", "Faulty simulator", False,
+            lambda ctx: built.append(Faulty(ctx.config.chamber_id)) or built[-1]))
+
+    def faulty(self, registry, chamber_id="f-1"):
+        # No background telemetry: these tests drive the controller themselves.
+        registry._started = False
+        return self.add(registry, ChamberSettings(chamber_type="faulty",
+                                                  chamber_id=chamber_id))
+
+    def reconnect(self, registry, chamber_id="f-1"):
+        return self.await_(registry.reconnect(
+            self.admin.session, self.admin.csrf, PASSWORD, chamber_id))
+
+    def trip(self, registry, chamber_id="f-1"):
+        self.faults["connect"] = False
+        runtime = registry.get(chamber_id)
+        with patch.object(self.built[-1], "read_status", side_effect=ConnectionError("drop")):
+            runtime.manager.status(chamber_id)
+        self.assertTrue(registry.needs_recovery(registry.slot(chamber_id)))
+        return runtime
+
+    def test_failed_disconnect_does_not_lose_the_chamber(self):
+        registry = self.registry()
+        self.faulty(registry)
+        old = self.trip(registry)
+        self.faults["disconnect"] = True
+        slot = self.reconnect(registry)
+        self.assertTrue(slot.online, slot.error)
+        self.assertTrue(old.released)
+        self.assertIsNot(registry.get("f-1"), old)
+        # The failed close never counts as a verified STOP.
+        self.assertTrue(registry.get("f-1").manager.health("f-1").stop_latched)
+        self.faults["disconnect"] = False
+
+    def test_hung_connection_is_kept_and_can_be_retried(self):
+        import threading
+        registry = self.registry()
+        self.faulty(registry)
+        old = self.trip(registry)
+        old.manager._controller._timeout = 0.2
+        release = self.faults["hang"] = threading.Event()
+        self.addCleanup(release.set)
+        with self.assertRaisesRegex(ChamberSafetyError, "still holds the device"):
+            self.reconnect(registry)
+        slot = registry.slot("f-1")
+        self.assertIs(slot.runtime, old)
+        self.assertFalse(slot.online)
+        self.assertTrue(slot.recoverable)
+        self.assertFalse(old.released)
+        release.set()
+        self.faults["hang"] = None
+        old.manager._controller._timeout = 2.0
+        self.assertTrue(self.reconnect(registry).online)
+        self.assertTrue(old.released)
+
+    def test_failed_reconnect_can_be_repeated(self):
+        registry = self.registry()
+        self.faulty(registry)
+        self.trip(registry)
+        self.faults["connect"] = True
+        slot = self.reconnect(registry)
+        self.assertFalse(slot.online)
+        self.assertIn("connection failed", slot.error)
+        self.assertTrue(slot.recoverable)
+        self.faults["connect"] = False
+        self.assertTrue(self.reconnect(registry).online)
+
+    def test_healthy_chamber_is_refused_and_left_running(self):
+        registry = self.registry()
+        self.faulty(registry)
+        runtime = registry.get("f-1")
+        runtime.manager.start("f-1")
+        with self.assertRaisesRegex(ChamberSafetyError, "nothing to recover"):
+            self.reconnect(registry)
+        self.assertIs(registry.get("f-1"), runtime)
+        self.assertEqual(runtime.manager.status("f-1").operation_state, OperationState.RUNNING)
+
+    def test_stop_is_attempted_before_the_old_connection_is_dropped(self):
+        registry = self.registry()
+        self.faulty(registry)
+        old_backend = self.built[-1]
+        registry.get("f-1").manager.start("f-1")
+        self.trip(registry)
+        self.reconnect(registry)
+        self.assertFalse(old_backend._running)
+
+    def test_refused_settings_leave_the_old_connection_alone(self):
+        registry = self.registry()
+        self.faulty(registry)
+        old = self.trip(registry)
+        with patch.object(registry, "_check_unique",
+                          side_effect=ChamberSafetyError("address already used")), \
+                self.assertRaisesRegex(ChamberSafetyError, "already used"):
+            self.reconnect(registry)
+        self.assertIs(registry.get("f-1"), old)
+        self.assertFalse(old.released)
+
+    def test_start_failure_after_connect_is_recoverable(self):
+        registry = self.registry()
+        self.faulty(registry)
+        old = registry.get("f-1")
+        registry.slot("f-1").error = "Start failed: RuntimeError: boom"
+        self.assertTrue(registry.slot("f-1").recoverable)
+        slot = self.reconnect(registry)
+        self.assertTrue(slot.online, slot.error)
+        self.assertTrue(old.released)
+
+    def test_legacy_migrated_chamber_keeps_its_precedence(self):
+        registry = self.registry()
+        self.faulty(registry)
+        registry.slot("f-1").migrated = True
+        self.trip(registry)
+        seen = []
+        original = registry._entry_env
+
+        def spy(settings, *, migrated):
+            seen.append(migrated)
+            return original(settings, migrated=False)
+
+        with patch.object(registry, "_entry_env", side_effect=spy):
+            self.reconnect(registry)
+        self.assertEqual(seen, [True])
+
+
 class RuntimeIsolationTests(unittest.TestCase):
     def test_one_chamber_environment_never_leaks_into_another(self):
         from chamber_web.composition.chamber_runtime import chamber_environment
