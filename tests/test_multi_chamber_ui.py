@@ -199,3 +199,20 @@ async def test_offline_chamber_is_shown_offline_never_replaced_by_a_simulator(
     await user.should_see("Lease state: OFFLINE", retries=30)
     await user.open("/history")
     await user.should_see("Run History", retries=30)
+
+
+async def test_chambers_page_still_opens_when_no_chamber_is_online(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    application, user = await _login_admin(create_user, monkeypatch, tmp_path)
+    registry = application.chamber_registry()
+    for slot in registry.slots():
+        monkeypatch.setattr(slot, "error", "ChamberConnectionError: no route to chamber")
+    await user.open("/chambers")
+    await user.should_see("Chambers controlled by this server", retries=30)
+    await user.should_see("no route to chamber", retries=30)
+    await user.should_see("Reconnect", retries=30)
+    # Pages that need a live chamber send the user here instead of failing.
+    await user.open("/")
+    await user.should_see("Chambers controlled by this server", retries=30)
+    await user.open("/profiles")
+    await user.should_see("Chambers controlled by this server", retries=30)

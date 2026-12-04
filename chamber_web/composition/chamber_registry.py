@@ -15,7 +15,7 @@ Sources, in order:
    server still starts, shows each chamber OFFLINE with its reason and refuses
    control until an administrator retries or fixes it.
 
-Add/remove/retry are ADMIN actions with password re-authentication and an
+Add/remove/retry/reconnect are ADMIN actions with password re-authentication and an
 audit record. Removal never silently abandons an energized chamber: it is
 refused during a profile run and requires STOP plus a fresh GOOD STOPPED
 readback first.
@@ -43,6 +43,7 @@ from chamber_web.hil.lan_setting import (
 from chamber_web.services.ownership import max_chambers_per_process
 
 DEFAULT_SIMULATOR_ID = "demo-chamber"
+DUPLICATE_ERROR = "Duplicate chamber id; entry ignored"
 
 
 @dataclass
@@ -54,6 +55,9 @@ class ChamberSlot:
     settings: ChamberSettings | None
     runtime: ChamberRuntime | None = None
     error: str = ""
+    # Loaded from the legacy single-chamber file: keeps that file's precedence
+    # whenever this chamber is rebuilt.
+    migrated: bool = False
 
     @property
     def removable(self) -> bool:
@@ -62,6 +66,13 @@ class ChamberSlot:
     @property
     def online(self) -> bool:
         return self.runtime is not None and not self.error
+
+    @property
+    def recoverable(self) -> bool:
+        """Offline and able to be rebuilt (a duplicate entry never is)."""
+        return not self.online and (
+            self.settings is not None or self.source == "environment"
+        ) and self.error != DUPLICATE_ERROR
 
 
 class ChamberRegistry:
@@ -151,9 +162,10 @@ class ChamberRegistry:
         slot = ChamberSlot(settings.chamber_id, settings.chamber_type,
                            settings.label or settings.chamber_id, "catalogue", settings)
         if slot.chamber_id in self._slots:
-            slot.error = "Duplicate chamber id; entry ignored"
+            slot.error = DUPLICATE_ERROR
             self._slots[f"{slot.chamber_id}~dup{len(self._slots)}"] = slot
             return
+        slot.migrated = migrated
         self._slots[slot.chamber_id] = slot
         try:
             settings.validate()
@@ -249,15 +261,15 @@ class ChamberRegistry:
         for slot in self.slots():
             await self._start_slot(slot)
 
-    async def _start_slot(self, slot: ChamberSlot) -> None:
+    async def _start_slot(self, slot: ChamberSlot, *, strict: bool = True) -> None:
         if slot.runtime is None or not self._started:
             return
         try:
             await slot.runtime.start()
         except Exception as exc:
             slot.error = f"Start failed: {type(exc).__name__}: {exc}"
-            if slot.source == "environment":
-                raise
+            if strict and slot.source == "environment":
+                raise  # server start refuses; later recovery only reports
 
     async def close_all(self) -> None:
         for slot in reversed(self.slots()):
@@ -361,26 +373,108 @@ class ChamberRegistry:
             slot.runtime = None
             slot.error = f"{type(exc).__name__}: {exc}"
             return
-        await self._start_slot(slot)
+        await self._start_slot(slot, strict=False)
 
     async def retry(self, session, csrf, password: str, chamber_id: str) -> ChamberSlot:
+        """ADMIN: connect an offline chamber. An online chamber is left alone."""
         admin = self._admin(session, csrf, password)
         async with self._mutation:
             slot = self.slot(chamber_id)
-            if slot.online or slot.settings is None or "~dup" in chamber_id:
+            if not slot.recoverable:
                 return slot
-            try:
+            return await self._rebuild(admin, "chamber.retry", slot)
+
+    @staticmethod
+    def needs_recovery(slot: ChamberSlot) -> str:
+        """Why an online chamber's controller needs rebuilding; empty if it does not."""
+        if not slot.online:
+            return ""
+        try:
+            health = slot.runtime.manager.health(slot.chamber_id)
+        except Exception:
+            return "Controller health unavailable"
+        if health.connected and health.state not in ("UNKNOWN", "FAULT", "DISCONNECTED"):
+            return ""  # healthy, or a STOP is still being verified
+        return f"Controller: {health.state}" + (
+            f" — {health.reason}" if health.reason else "")
+
+    async def reconnect(self, session, csrf, password: str, chamber_id: str) -> ChamberSlot:
+        """ADMIN recovery after a dropped transport: replace the controller.
+
+        The single-use controller is never reused, and nothing here claims
+        STOPPED without a fresh GOOD readback. A healthy chamber, a STOP in
+        progress and an active profile run are refused.
+        """
+        admin = self._admin(session, csrf, password)
+        async with self._mutation:
+            slot = self.slot(chamber_id)
+            if slot.error == DUPLICATE_ERROR:
+                return slot
+            if slot.online and not (slot.runtime.profile_run_active()
+                                    or self.needs_recovery(slot)):
+                detail = "Controller is healthy or a STOP is in progress; nothing to recover"
+                self._audit(admin, "chamber.reconnect", "DENIED",
+                            chamber_id=chamber_id, detail=detail)
+                raise ChamberSafetyError(detail)
+            return await self._rebuild(admin, "chamber.reconnect", slot)
+
+    async def _rebuild(self, admin, action: str, slot: ChamberSlot) -> ChamberSlot:
+        """Check the configuration, release any old runtime, then connect anew.
+
+        Caller holds ``_mutation``.
+        """
+        chamber_id = slot.chamber_id
+        old = slot.runtime
+        try:
+            if old is not None and old.profile_run_active():
+                raise ChamberSafetyError(
+                    "A profile run is active on this chamber; stop it first")
+            if slot.source == "environment":
+                env = self._process_env
+            else:
+                if slot.settings is None:
+                    return slot
                 slot.settings.validate()
                 self._check_unique(slot.settings, ignore=chamber_id)
-            except Exception as exc:
+                env = self._entry_env(slot.settings, migrated=slot.migrated)
+            # Rules only (no device I/O): a refusal leaves the old runtime as it was.
+            await asyncio.to_thread(self._build, slot, env, connect=False)
+        except Exception as exc:
+            if old is None:
                 slot.error = f"{type(exc).__name__}: {exc}"
-                self._audit(admin, "chamber.retry", "DENIED", chamber_id=chamber_id,
-                            detail=str(exc))
-                raise
-            await self._connect_slot(slot, self._entry_env(slot.settings, migrated=False))
-            self._audit(admin, "chamber.retry", "SUCCESS" if slot.online else "FAILED",
-                        chamber_id=chamber_id, detail=slot.error)
-            return slot
+            self._audit(admin, action, "DENIED", chamber_id=chamber_id, detail=str(exc))
+            raise
+        note = ""
+        if old is not None:
+            slot.error = "Reconnecting; chamber state unverified"
+            note = await asyncio.to_thread(self._try_stop, old)
+            try:
+                await old.close()
+            except Exception as exc:
+                if not old.released:
+                    # Keep it: it still owns the device, and a repeat retries
+                    # both STOP and close.
+                    slot.error = (f"Old controller still holds the device "
+                                  f"({type(exc).__name__}: {exc}); {note}. "
+                                  "Press Reconnect to try again")
+                    self._audit(admin, action, "FAILED", chamber_id=chamber_id,
+                                detail=slot.error)
+                    raise ChamberSafetyError(slot.error) from exc
+            slot.runtime = None
+        await self._connect_slot(slot, env)
+        self._audit(admin, action, "SUCCESS" if slot.online else "FAILED",
+                    chamber_id=chamber_id,
+                    detail="; ".join(part for part in (note, slot.error) if part))
+        return slot
+
+    @classmethod
+    def _try_stop(cls, runtime: ChamberRuntime) -> str:
+        """Best-effort STOP over the old connection before it is dropped."""
+        try:
+            cls._stop_and_verify(runtime)
+        except Exception as exc:
+            return f"STOP not verified ({type(exc).__name__})"
+        return "STOP verified before reconnect"
 
     async def remove(self, session, csrf, password: str, chamber_id: str) -> None:
         """STOP, verify STOPPED, close and forget one chamber."""

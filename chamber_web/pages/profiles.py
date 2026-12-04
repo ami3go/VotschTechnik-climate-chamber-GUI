@@ -341,8 +341,12 @@ def profiles_page() -> None:
         # No silent simulator: the Chambers page shows why it is offline.
         ui.navigate.to("/chambers")
         return
-    service = get_profile_editor_service()
-    execution = get_profile_execution_service()
+    try:
+        service = get_profile_editor_service()
+        execution = get_profile_execution_service()
+    except ChamberSafetyError:
+        ui.navigate.to("/chambers")  # nothing online: recover a chamber there
+        return
     can_mutate = current_actor().role in (Role.ADMIN, Role.OPERATOR)
 
     def require_read() -> None:
@@ -1340,6 +1344,11 @@ def profiles_page() -> None:
         button.tooltip(tip)
         button.mark(icon)
         return button
+
+    import chamber_web.main as composition
+    if hasattr(composition, "watch_chamber_runtime"):
+        composition.watch_chamber_runtime(
+            composition.chamber_registry(), service.chamber_id, reload=False)
 
     with page_frame("/profiles", get_dashboard_service(service.chamber_id), title="Profiles"):
         with ui.row().classes("pf-intro items-center no-wrap w-full"):
