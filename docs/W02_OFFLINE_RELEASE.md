@@ -106,6 +106,14 @@ non-Python-hosted URLs, redirects, missing/extra entries and hash mismatches;
 the normal closure verifier then checks wheel tags, metadata and the complete
 dependency graph before any build tool is used.
 
+Only the **freezer subset** of that lock (PyInstaller and its own dependency
+closure, derived at build time by `scripts/w02_freezer.py lock`) is installed
+into the environments PyInstaller freezes. Build-only tooling (`cryptography`,
+`cffi`, `pycparser`) stays in the separate tool venv. The build fails closed if
+the freeze venv holds any distribution outside the runtime closure plus the
+freezer subset (`check-env`), or if the frozen output contains a build-only
+package (`check-bundle`). See issue #117.
+
 This closes connected dependency **resolution** on the reviewed build path. It
 does not make the build provenance attested, approve any license, authenticate
 the resulting executable, or replace disconnected Windows 10/11 acceptance.

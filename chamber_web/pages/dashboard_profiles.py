@@ -51,9 +51,12 @@ def _build():
     shown: ProfileRevision | None = None
     shown_key: tuple[str, int] | None = None
     rendered_progress: tuple | None = None
+    syncing_selection = False
 
     def selection_changed(profile_id: str | None) -> None:
         nonlocal selected
+        if syncing_selection:
+            return  # programmatic restore from refresh_run, not an operator choice
         if not require_authenticated_page(touch=False):
             return
         try:
@@ -159,8 +162,8 @@ def _build():
                     f"Started saved revision {revision} " +
                     ("in simulation" if started.simulation else
                      ("on the physical chamber (supervised operational mode)"
-                      if profile_execution_lab() is not None and
-                      profile_execution_lab().independent_watchdog
+                      if profile_execution_lab(editor.chamber_id) is not None and
+                      profile_execution_lab(editor.chamber_id).independent_watchdog
                       else "on the physical chamber (isolated lab mode)")
                      if started.lab else
                      "under supervised physical HIL permit"),
@@ -189,6 +192,7 @@ def _build():
 
     def refresh_run() -> None:
         nonlocal selected, shown, shown_key, rendered_progress, current_view
+        nonlocal syncing_selection
         if not require_authenticated_page(touch=False):
             return
         try:
@@ -216,7 +220,17 @@ def _build():
                     editor.chamber_id, view.profile_id, revision=view.revision)
                 selected = previous
                 if profile_select.value != view.profile_id:
-                    profile_select.value = view.profile_id
+                    # The run may use a revision saved after this page loaded
+                    # (e.g. a group-run copy): list it first, otherwise the
+                    # select would reset the value and re-enter this refresh.
+                    if view.profile_id not in profile_select.options:
+                        refresh_library()
+                    if view.profile_id in profile_select.options:
+                        syncing_selection = True
+                        try:
+                            profile_select.value = view.profile_id
+                        finally:
+                            syncing_selection = False
             except (ValueError, ProfileNotFoundError, ProfileSchemaError, OSError):
                 pass
         for button, enabled_flag in (
@@ -235,8 +249,8 @@ def _build():
         elif view.lab:
             mode_label.set_text(
                 ("Physical chamber: supervised operational mode — independent watchdog required"
-                 if profile_execution_lab() is not None and
-                 profile_execution_lab().independent_watchdog else
+                 if profile_execution_lab(editor.chamber_id) is not None and
+                 profile_execution_lab(editor.chamber_id).independent_watchdog else
                  "Physical chamber: isolated lab mode — no independent watchdog") +
                 ("; Run re-verifies STOPPED and clears the restart lock"
                  if view.stop_latched and view.controller_state == "UNKNOWN" else ""))
@@ -327,12 +341,13 @@ def _build():
                 on_change=lambda event: selection_changed(event.value),
             ).props("outlined dense").classes("control-field")
             reload_button = ui.button(
-                "Reload", icon="refresh",
+                icon="refresh",
                 on_click=lambda: (refresh_library(),
                                   selection_changed(profile_select.value)),
-            ).props("outline no-caps").classes("control-button")
+            ).props('flat round dense aria-label="Reload saved profiles"').tooltip(
+                "Reload saved profiles")
         library_info = ui.label("").classes("text-xs text-grey-7")
-        with ui.row().classes("control-row wrap"):
+        with ui.row().classes("control-row wrap run-buttons"):
             run_button = ui.button(
                 "Run Profile", icon="play_arrow",
                 on_click=lambda: run_action("start"),

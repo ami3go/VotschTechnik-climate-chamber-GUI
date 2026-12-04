@@ -104,6 +104,7 @@ _COMPOSITION_MODULES = (
     "chamber_web.security.nicegui",
     "chamber_web.pages.profiles",
     "chamber_web.pages.chamber_config",
+    "chamber_web.pages.chambers",
 )
 
 

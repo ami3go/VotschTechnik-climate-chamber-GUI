@@ -1,5 +1,7 @@
 # Future multiple-chamber architecture — design now, implement much later
 
+> **Update 2026-11-28:** concurrent multi-chamber control, live add/remove and pluggable driver adapters are now implemented in software. See [MULTI_CHAMBER_RUNTIME_PLAN.md](MULTI_CHAMBER_RUNTIME_PLAN.md) (MC-01…MC-07) and [CHAMBER_DRIVER_ADAPTERS.md](CHAMBER_DRIVER_ADAPTERS.md). The v1 "exactly zero or one physical chamber" row below is superseded for software; each physical chamber still needs its own H01 qualification. The safety decisions in this document remain binding.
+
 Status: **architecture contract only**. This document deliberately does NOT authorize implementation of concurrent multi-chamber operation in the first NiceGUI release. It extends [the chamber abstraction contract](CHAMBER_ABSTRACTION_CONTRACT.md), [the migration plan](WEB_GUI_MIGRATION_PLAN.md) and [the development sequence](DEVELOPMENT_SEQUENCE.md).
 
 ## Explicit release boundary

@@ -60,20 +60,29 @@ class ChamberSettingsTests(unittest.TestCase):
         self.assertTrue(actions)
 
     def test_main_composes_h02_from_effective_settings_environment(self):
-        """Saved H02 fields must reach the runtime, not only CHAMBER_HIL fields."""
-        source = (Path(__file__).resolve().parents[1] / "chamber_web" / "main.py").read_text(
-            encoding="utf-8"
-        )
-        tree = ast.parse(source)
+        """Saved H02 fields must reach the runtime, not only CHAMBER_HIL fields.
+
+        MC-03/MC-04: composition moved from main.py into the per-chamber
+        runtime; the same chamber environment must feed every rule.
+        """
+        root = Path(__file__).resolve().parents[1] / "chamber_web" / "composition"
+        runtime_tree = ast.parse((root / "chamber_runtime.py").read_text(encoding="utf-8"))
         calls = [
-            node for node in ast.walk(tree)
+            node for node in ast.walk(runtime_tree)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "supervised_runtime_from_env"
+            and node.func.id in {"supervised_runtime_from_env", "hil_authorization_from_env",
+                                 "lab_mode_from_env"}
         ]
-        self.assertEqual(len(calls), 1)
-        self.assertIsInstance(calls[0].args[0], ast.Name)
-        self.assertEqual(calls[0].args[0].id, "_HIL_ENV")
+        self.assertEqual(sorted(c.func.id for c in calls), [
+            "hil_authorization_from_env", "lab_mode_from_env",
+            "supervised_runtime_from_env"])
+        for call in calls:
+            self.assertIsInstance(call.args[0], ast.Name)
+            self.assertEqual(call.args[0].id, "env")
+        registry = (root / "chamber_registry.py").read_text(encoding="utf-8")
+        self.assertIn("settings.h02_environment()", registry)
+        self.assertIn("effective_hil_environment(self._process_env", registry)
 
     def test_saved_lab_mode_enables_unattended_physical_profiles(self):
         settings = replace(PHYSICAL, person_present_acknowledged=False, lab_mode=True)
@@ -153,6 +162,10 @@ class ChamberSettingsTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ChamberSafetyError):
                 self.save(bad)
         self.assertFalse(self.path.exists())
+
+    def test_unattended_physical_error_names_operational_mode(self):
+        with self.assertRaisesRegex(ChamberSafetyError, "operational"):
+            self.save(replace(PHYSICAL, person_present_acknowledged=False))
 
     def test_requires_admin_password_and_role(self):
         with self.assertRaises(AuthorizationError):

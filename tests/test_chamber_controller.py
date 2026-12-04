@@ -1,6 +1,7 @@
 """G04-A concurrency, STOP/fault fencing and mock-only regression tests."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,7 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from chamber_web.adapters.alternate_stub import AlternateStubBackend
 from chamber_web.adapters.fake import FakeBackend
@@ -225,6 +227,70 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(snapshot.operation_state, OperationState.RUNNING)
         self.assertEqual(manager.health("device-1").state, "UNKNOWN")
         self.assertTrue(manager.health("device-1").stop_latched)
+
+    def test_poll_served_between_start_and_its_caller_does_not_trip(self):
+        """Regression: a dashboard poll executed on the worker after START was
+        verified, but judged before START's caller committed RUNNING, tripped
+        "Unexpected RUNNING after verified STOP" and failed a good START."""
+        from chamber_web.services import chamber_controller as module
+
+        class StartLogging(CountingBackend):
+            started = False
+
+            def start(self):
+                super().start()
+                self.started = True
+
+        backend = StartLogging("device-1")
+        manager = self.manager(backend)
+        token = manager.claim_operator("device-1", "op")
+        seen = {"polled": False, "snapshot": None}
+
+        class InterleavingFuture(module.Future):
+            def result(self, timeout=None):
+                value = super().result(timeout)
+                # START has been verified on the worker; serve a poll before
+                # the START caller resumes (the race window, made certain).
+                if backend.started and not seen["polled"]:
+                    seen["polled"] = True
+                    seen["snapshot"] = manager.status("device-1")
+                return value
+
+        with patch.object(module, "Future", InterleavingFuture):
+            manager.start("device-1", operator_token=token)
+        self.assertTrue(seen["polled"])
+        self.assertEqual(seen["snapshot"].operation_state, OperationState.RUNNING)
+        health = manager.health("device-1")
+        self.assertEqual(health.state, "RUNNING")
+        self.assertFalse(health.stop_latched)
+
+    def test_poll_read_before_verified_stop_is_not_judged_after_it(self):
+        """A RUNNING reading taken before a verified STOP must not trip the
+        latch when its caller is resumed after STOP committed VERIFIED_STOPPED."""
+        from chamber_web.services import chamber_controller as module
+
+        backend = CountingBackend("device-1")
+        manager = self.manager(backend)
+        token = manager.claim_operator("device-1", "op")
+        manager.start("device-1", operator_token=token)
+        seen = {"stopped": False}
+
+        class StopBeforePollResumes(module.Future):
+            def result(self, timeout=None):
+                value = super().result(timeout)
+                if (not seen["stopped"] and isinstance(value, ChamberSnapshot)
+                        and value.operation_state is OperationState.RUNNING):
+                    seen["stopped"] = True
+                    manager.stop("device-1")
+                return value
+
+        with patch.object(module, "Future", StopBeforePollResumes):
+            snapshot = manager.status("device-1")
+        self.assertTrue(seen["stopped"])
+        self.assertEqual(snapshot.operation_state, OperationState.RUNNING)
+        health = manager.health("device-1")
+        self.assertEqual(health.state, "VERIFIED_STOPPED")
+        self.assertIsNone(health.reason)
 
     def test_concurrent_stop_cannot_be_cleared_by_delayed_reconcile(self):
         class PausedStatus(CountingBackend):
@@ -469,16 +535,27 @@ class ControllerTests(unittest.TestCase):
         self.assertIn(("stop",), backend.log)
         manager.release_operator("device-1", token)
 
-    def test_v1_rejects_two_live_mock_controllers_even_with_distinct_ids(self):
+    def test_distinct_chambers_run_side_by_side_up_to_the_process_limit(self):
+        # MC-02: one controller per chamber_id, bounded per process.
         first = self.manager(CountingBackend("device-1"))
         other = ChamberManager(
             [ChamberConfig("device-2", "fake")],
             backend_factory=lambda cfg, **kwargs: CountingBackend(cfg.chamber_id),
             lease_directory=self.directory / "separate-lease-root",
         )
-        with self.assertRaisesRegex(ChamberSafetyError, "one active controller"):
-            other.connect("device-2")
+        other.connect("device-2")
         self.assertTrue(first.health("device-1").connected)
+        self.assertTrue(other.health("device-2").connected)
+        third = ChamberManager(
+            [ChamberConfig("device-3", "fake")],
+            backend_factory=lambda cfg, **kwargs: CountingBackend(cfg.chamber_id),
+            lease_directory=self.directory / "third-lease-root",
+        )
+        with patch.dict(os.environ, {"CHAMBER_MAX_CHAMBERS": "2"}), \
+                self.assertRaisesRegex(ChamberSafetyError, "At most 2 active chamber"):
+            third.connect("device-3")
+        self.assertTrue(first.health("device-1").connected)
+        other.disconnect("device-2")
 
     def test_wrong_id_and_second_manager_never_touch_backend(self):
         backend = CountingBackend("device-1")

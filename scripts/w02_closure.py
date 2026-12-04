@@ -336,6 +336,12 @@ def target_environment(target: str) -> dict[str, str]:
     return dict(TARGETS[target][3])
 
 
+# Distributions reviewed as publishing platform-specific but
+# interpreter-independent ``py3-none-<platform>`` wheels (native helper
+# executables, no CPython extension modules).  Extend only after review.
+PLATFORM_PY3_NONE_ALLOWLIST = frozenset({"pyinstaller"})
+
+
 def check_wheel_platform(filename: str, *, platform_tags: tuple[str, ...],
                          python_tag: str) -> None:
     """Refuse a wheel that does not belong to the pinned target.
@@ -347,7 +353,7 @@ def check_wheel_platform(filename: str, *, platform_tags: tuple[str, ...],
     (``abi3``) is accepted for an interpreter at or above the wheel's floor,
     because that is exactly what the stable ABI guarantees.
     """
-    _, _, wheel_python, wheel_abi, wheel_platform = parse_wheel_filename(filename)
+    wheel_name, _, wheel_python, wheel_abi, wheel_platform = parse_wheel_filename(filename)
     if wheel_platform == "any":
         if wheel_abi != "none":
             raise ClosureError(
@@ -364,10 +370,16 @@ def check_wheel_platform(filename: str, *, platform_tags: tuple[str, ...],
             + ", ".join(repr(tag) for tag in platform_tags))
     # Platform-specific wheels may still contain interpreter-independent
     # Python plus native executables/data (PyInstaller publishes exactly
-    # ``py3-none-win_amd64``).  The platform was checked above; accept the
-    # standard Python-3/no-ABI tag without pretending it is ``any``.
+    # ``py3-none-win_amd64``).  The platform was checked above.  This is a
+    # reviewed per-distribution exception, never a blanket rule: any other
+    # ``py3-none-<platform>`` wheel could carry interpreter-specific native
+    # code that the python/ABI check below exists to catch.
     if wheel_abi == "none" and wheel_python in ("py3", "py2.py3"):
-        return
+        if _normalise(wheel_name) in PLATFORM_PY3_NONE_ALLOWLIST:
+            return
+        raise ClosureError(
+            f"{filename}: interpreter-independent platform wheel is not a "
+            "reviewed exception")
     if wheel_abi == python_tag:
         if wheel_python != python_tag:
             raise ClosureError(

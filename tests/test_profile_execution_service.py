@@ -84,6 +84,23 @@ class ProfileExecutionServiceTests(unittest.TestCase):
         self.assertFalse(self.backend._running)
         self.assertEqual(self.manager.health(CHAMBER).state, "VERIFIED_STOPPED")
 
+    def test_library_profile_saved_under_a_new_name_is_a_regular_runnable_profile(self):
+        from chamber_web.domain.profile import is_unapproved_automotive_template
+        from chamber_web.services.automotive_profile_templates import candidate_draft
+        from chamber_web.services.profile_editor import ProfileEditorService
+
+        editor = ProfileEditorService(self.store, CHAMBER)
+        template = candidate_draft("ISO-COLD-STORAGE", tolerance_c=1, stabilize_s=120,
+                                   reach_timeout_s=3600)
+        with self.assertRaisesRegex(ValueError, "new name"):
+            editor.adopt_library_draft(template, template.profile.name)
+        mine = editor.save(editor.adopt_library_draft(template, "Cold storage -40 C"))
+        self.assertFalse(is_unapproved_automotive_template(mine.profile))
+        self.assertIn("ISO-COLD-STORAGE", mine.profile.migration_warning)
+        self.service.start(self.operator.session, self.operator.csrf, mine.profile_id, 1)
+        self.assertIsNotNone(self.service.runner)
+        self.service.cancel(self.operator.session, self.operator.csrf)
+
     def _drain(self, *, until=TERMINAL):
         runner = self.service.runner
         for _ in range(400):
@@ -127,6 +144,8 @@ class ProfileExecutionServiceTests(unittest.TestCase):
         self.assertIsNotNone(mine.target_c)
         self.assertTrue(mine.can_stop and mine.can_pause and not mine.can_start)
         self.assertTrue(all(row.kind != "SAMPLE" for row in mine.events))
+        self.assertIsNotNone(mine.step_elapsed_s)
+        self.assertGreaterEqual(mine.step_elapsed_s, 0.0)
         admin = self.service.view(self.admin.session)
         self.assertTrue(admin.can_stop)
         self.assertFalse(admin.can_pause)  # pause/resume stay with the run owner
@@ -141,6 +160,7 @@ class ProfileExecutionServiceTests(unittest.TestCase):
         final = self.service.view(self.operator.session)
         self.assertEqual(final.state, "CANCELLED")
         self.assertFalse(final.active or final.can_stop)
+        self.assertIsNone(final.step_elapsed_s)
         self.assertTrue(final.stop_latched)
         self.assertTrue(final.can_start)  # Explicit Run safely rechecks STOPPED
         with self.assertRaises(ChamberSafetyError):
@@ -293,3 +313,17 @@ class FakeSlewTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StepElapsedTests(unittest.TestCase):
+    def test_time_in_current_step_from_the_run_event_clock(self):
+        from types import SimpleNamespace as E
+        from chamber_web.services.profile_execution import _current_step_elapsed
+
+        events = [E(step_index=0, monotonic_elapsed_s=0.0),
+                  E(step_index=0, monotonic_elapsed_s=50.0),
+                  E(step_index=1, monotonic_elapsed_s=60.0),
+                  E(step_index=1, monotonic_elapsed_s=95.5)]
+        self.assertEqual(_current_step_elapsed(events, 1), 35.5)
+        self.assertIsNone(_current_step_elapsed(events, 2))
+        self.assertIsNone(_current_step_elapsed([], 0))

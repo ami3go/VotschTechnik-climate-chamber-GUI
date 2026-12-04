@@ -58,6 +58,27 @@ class CookieSecretFileTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Invalid persistent"):
             web_security.cookie_secret()
 
+    def _write_key(self, content: str) -> None:
+        self.directory.mkdir(exist_ok=True)
+        with self.path.open("w", encoding="ascii", newline="") as output:
+            output.write(content)
+        if os.name != "nt":
+            self.path.chmod(0o600)
+
+    def test_trailing_content_after_valid_key_is_refused(self):
+        # Previously read(66) accepted '<64 hex>\n\n<anything>'.
+        for suffix in ("\n\nX", "\n\n" + "c" * 64, "\n" + " " * 20 + "X"):
+            with self.subTest(suffix=suffix):
+                self._write_key("a" * 64 + suffix)
+                with self.assertRaisesRegex(RuntimeError, "Invalid persistent"):
+                    web_security.cookie_secret()
+
+    def test_key_with_trailing_newline_or_crlf_is_accepted(self):
+        for suffix in ("\n", "\r\n"):
+            with self.subTest(suffix=suffix):
+                self._write_key("d" * 64 + suffix)
+                self.assertEqual(web_security.cookie_secret(), "d" * 64)
+
     @unittest.skipIf(os.name == "nt", "POSIX named-pipe filesystem test")
     def test_named_pipe_is_refused_without_waiting_for_writer(self):
         self.directory.mkdir()

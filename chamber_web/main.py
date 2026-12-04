@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import os
 
-from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -20,128 +19,117 @@ configure_nicegui_storage()
 
 from nicegui import app, ui  # noqa: E402
 
-from .bootstrap import create_demo_control_services
 from .adapters.votsch import discover_votsch_chambers
 from .domain.chamber import ChamberSafetyError
-from .hil.chamber_settings import effective_hil_environment
-from .hil.lab_mode import LabMode, lab_mode_from_env, operational_watchdog_limits
-from .hil.physical import check_hil_deployment, hil_authorization_from_env
-from .hil.pin import require_hil_pin
-from .hil.supervised_profile import SupervisedProfileRuntime, supervised_runtime_from_env
-from .hil.supervision import SupervisionHost
+from .hil.lab_mode import LabMode
+from .hil.supervised_profile import SupervisedProfileRuntime
+from .pages.chambers import (
+    register_chambers_page, render_chamber_selector, watch_chamber_runtime,
+)
+from .composition.chamber_registry import ChamberRegistry
+from .composition.chamber_runtime import ChamberRuntime
+from .composition.group_runs import GroupRunService
 from .security.nicegui import (active_tokens, cookie_secret, current_actor, deployment_policy,
                                get_security, logout, require_authenticated_page)
 from .security.auth import AuthenticationError, AuthorizationError, Role, SecurityProfile
 from .services.run_readers import RunExportService, RunStoreReader
-from .ui_pages import (NavigationContext, install_navigation_resolver,
-                       register_pages, render_navigation)
+from .ui_pages import (NavigationContext, install_header_extension,
+                       install_navigation_resolver, register_pages,
+                       render_header_extension, render_navigation)
 from .ui_state import (project_capabilities, project_chamber_identity,
                        project_telemetry, safe_view)
 
 from .model import MAX_TEMP, MIN_TEMP
 
 
-# One process-level device service, independent of any client/browser lifecycle.
-# Physical I/O only via an explicit, complete launch-time HIL authorization,
-# from CHAMBER_HIL_* variables or the administrator-saved Chambers settings.
-_HIL_ENV, _HIL_SOURCE = effective_hil_environment(os.environ)
-_HIL = hil_authorization_from_env(_HIL_ENV)
-check_hil_deployment(_HIL, deployment_policy, os.environ)
-# An opt-in physical pytest web subprocess must validate the operator PIN before
-# opening its chamber connection. Ordinary product server launches are unchanged.
-if _HIL is not None and os.environ.get("CHAMBER_HIL_RUN_TESTS") == "1":
-    require_hil_pin(os.environ)
-# Isolated-lab unattended mode: physical profile runs without the H02 permit
-# workflow. Launch-time only; misconfiguration refuses to start.
-_LAB = lab_mode_from_env(_HIL_ENV, hil_present=_HIL is not None)
-if _LAB is not None and _LAB.independent_watchdog and deployment_policy.is_lab:
-    raise ChamberSafetyError(
-        "Operational Mode requires localhost or HTTPS LAN; plain HTTP lab mode is refused")
+# MC-03/MC-04: every chamber is a ChamberRuntime held by one server-owned
+# registry, independent of any client/browser lifecycle. Physical I/O only via
+# a complete, validated per-chamber authorization: the CHAMBER_HIL_* process
+# environment (pinned) or an administrator-added catalogue entry. A broken or
+# unreachable catalogue chamber is shown offline and never stops the server.
 _security = get_security()
-# A factory credential is reported as a security warning, not a hardware
-# admission rule. Physical access still requires explicit HIL authorization,
-# identity pinning, controller safety and supervised-operation permits.
-if _HIL is not None:
-    _factory_password, _factory_pin = _security.factory_credentials_active()
-    if _factory_password or _factory_pin:
-        import logging
-        logging.getLogger(__name__).warning(
-            "Physical HIL security warning: factory administrator %s remain "
-            "active. Change them under Admin to reduce unauthorized access.",
-            "password and PIN" if _factory_password and _factory_pin
-            else "password" if _factory_password else "PIN",
-        )
-_dashboard_service, _manual_service = create_demo_control_services(
-    _security, _HIL, simulated_slew_c_per_s=0.25,
-    gradient_writes=_LAB is not None and _LAB.gradients,
-)
-_MODE = ("Simulation" if _HIL is None else
-         "Physical operational" if _LAB is not None and _LAB.independent_watchdog else
-         "Physical lab" if _LAB is not None else "Physical HIL")
-# Server-side supervised physical admission. A site-signed H02 permit enables
-# supervised profile runs; a partial or broken permit configuration refuses to
-# start (fail closed), and an unconfigured physical launch keeps profile
-# execution disabled. The H02-C independent watchdog must additionally be
-# alive; until `_startup_supervision` proves it, physical starts are refused.
-_SUPERVISED = supervised_runtime_from_env(
-    _HIL_ENV, hil_present=_HIL is not None, supervisor_alive=lambda: False,
-)
-_SUPERVISION: SupervisionHost | None = None
 
 
-def _supervisor_alive() -> bool:
-    return _SUPERVISION is not None and _SUPERVISION.alive()
-
-
-def profile_execution_is_simulation() -> bool:
-    """Trusted composition flag; browser input cannot enable profile execution."""
-    return _HIL is None
-
-
-def profile_execution_supervision() -> SupervisedProfileRuntime | None:
-    """Trusted composition context for H02 supervised physical runs."""
-    return _SUPERVISED
-
-
-def profile_execution_lab() -> LabMode | None:
-    """Trusted isolated-lab context for unattended physical profile runs."""
-    return _LAB
-
-
-def get_supervision_host() -> SupervisionHost | None:
-    return _SUPERVISION
-
-
-async def _startup_supervision() -> None:
-    """Start the H02-C independent watchdog for supervised physical launches.
-
-    A restart latch, spawn failure or missing configuration leaves the host
-    fail-closed (alive() false), which refuses every physical profile start.
-    """
-    global _SUPERVISION, _SUPERVISED
-    if _HIL is None or (_SUPERVISED is None and not (
-            _LAB is not None and _LAB.independent_watchdog)):
-        return
+def _watchdog_root() -> Path:
     from .services.profile_runtime import run_journal_directory
-    limits = (_SUPERVISED.permit.watchdog if _SUPERVISED is not None
-              else operational_watchdog_limits())
-    host = SupervisionHost(
-        limits,
-        evidence_dir=run_journal_directory() / "watchdog",
-        chamber_id=_HIL.chamber_id, serial_number=_HIL.expected_serial,
-    )
-    host.start()
-    _SUPERVISION = host
-    if _SUPERVISED is not None:
-        _SUPERVISED = replace(
-            _SUPERVISED, supervision=host, supervisor_alive=_supervisor_alive,
-        )
+    return run_journal_directory() / "watchdog"
 
 
-async def _shutdown_supervision() -> None:
-    host = _SUPERVISION
-    if host is not None:
-        host.close()
+_REGISTRY = ChamberRegistry(
+    security=_security, deployment_policy=deployment_policy, process_env=os.environ,
+    security_provider=get_security,
+    runtime_options={"simulated_slew_c_per_s": 0.25,
+                     "watchdog_root_provider": _watchdog_root},
+)
+_SOURCE_LABELS = {"environment": "environment", "catalogue": "chamber settings",
+                  "default": "default"}
+
+
+def chamber_registry() -> ChamberRegistry:
+    return _REGISTRY
+
+
+def default_chamber_id() -> str:
+    return _REGISTRY.default_id()
+
+
+def selected_chamber_id() -> str:
+    """The signed-in user's chosen chamber (server-side storage), else the default."""
+    try:
+        chosen = app.storage.user.get("chamber_id")
+    except Exception:  # outside a page/request context
+        chosen = None
+    if isinstance(chosen, str) and _REGISTRY.has(chosen):
+        return chosen
+    return _REGISTRY.default_id()
+
+
+def resolve_chamber_id(chamber_id: str | None = None) -> str:
+    return chamber_id if chamber_id is not None else selected_chamber_id()
+
+
+def select_chamber(chamber_id: str) -> None:
+    """Persist the user's chamber choice; only configured, online ids are accepted."""
+    if not _REGISTRY.has(chamber_id):
+        raise ChamberSafetyError(f"Chamber {chamber_id!r} is not available")
+    app.storage.user["chamber_id"] = chamber_id
+
+
+def chamber_runtime(chamber_id: str | None = None) -> ChamberRuntime:
+    return _REGISTRY.get(resolve_chamber_id(chamber_id))
+
+
+# Back-compatible names bound to the DEFAULT chamber (scripts and tests).
+_default_runtime = _REGISTRY.get(_REGISTRY.default_id())
+_dashboard_service = _default_runtime.dashboard
+_manual_service = _default_runtime.manual
+_HIL = _default_runtime.hil
+_LAB = _default_runtime.lab
+_MODE = _default_runtime.mode
+_HIL_SOURCE = _SOURCE_LABELS.get(_default_runtime.source, _default_runtime.source)
+
+
+def profile_execution_is_simulation(chamber_id: str | None = None) -> bool:
+    """Trusted composition flag; browser input cannot enable profile execution."""
+    return chamber_runtime(chamber_id).hil is None
+
+
+def profile_execution_supervision(chamber_id: str | None = None) -> SupervisedProfileRuntime | None:
+    """Trusted composition context for H02 supervised physical runs."""
+    return chamber_runtime(chamber_id).supervised
+
+
+def profile_execution_lab(chamber_id: str | None = None) -> LabMode | None:
+    """Trusted isolated-lab context for unattended physical profile runs."""
+    return chamber_runtime(chamber_id).lab
+
+
+def get_supervision_host(chamber_id: str | None = None):
+    return chamber_runtime(chamber_id).supervision
+
+
+def attach_profile_execution(chamber_id: str, service) -> None:
+    chamber_runtime(chamber_id).attach_execution(service)
 
 
 async def _startup_profile_recording() -> None:
@@ -156,34 +144,59 @@ async def _shutdown_profile_runs() -> None:
     await shutdown_profile_execution()
 
 
+def _execution_for(chamber_id: str):
+    from .pages.profiles import get_profile_execution_service
+    return get_profile_execution_service(chamber_id)
+
+
+# MC-08: one profile on several chambers, now or scheduled.
+_GROUPS = GroupRunService(registry=_REGISTRY, security_provider=get_security,
+                          execution_provider=_execution_for)
+
+
+def group_runs() -> GroupRunService:
+    return _GROUPS
+
+
 app.on_startup(_startup_profile_recording)
-app.on_startup(_startup_supervision)
-app.on_startup(_dashboard_service.start)
-# STOP a running profile before the dashboard disconnects its backend; the
-# independent watchdog closes last so it supervises the whole shutdown.
+app.on_startup(_REGISTRY.start_all)
+# Each chamber STOPs its running profile before its watchdog and backend close;
+# chambers close in reverse order.
+app.on_shutdown(_GROUPS.shutdown)  # pending schedules never fire after shutdown
 app.on_shutdown(_shutdown_profile_runs)
-app.on_shutdown(_shutdown_supervision)
-app.on_shutdown(_dashboard_service.close)
+app.on_shutdown(_REGISTRY.close_all)
 
 
-def get_profile_manual_guard():
+def get_profile_manual_guard(chamber_id: str | None = None):
     """Composition-owned G05 guard for safe operator-to-profile lease handoff."""
-    return _manual_service._authorized
+    return chamber_runtime(chamber_id).manual_guard
 
 
-def get_dashboard_service():
-    return _dashboard_service
+def get_dashboard_service(chamber_id: str | None = None):
+    return chamber_runtime(chamber_id).dashboard
 
 
-def active_chamber_authorization():
-    """Launch-time HIL authorization of this process and where it came from."""
-    return _HIL, _HIL_SOURCE
+def get_manual_service(chamber_id: str | None = None):
+    return chamber_runtime(chamber_id).manual
+
+
+def active_chamber_authorization(chamber_id: str | None = None):
+    """A chamber's validated HIL authorization and where it came from."""
+    runtime = chamber_runtime(chamber_id)
+    return runtime.hil, _SOURCE_LABELS.get(runtime.source, runtime.source)
+
+
+def _selected_is_physical() -> bool:
+    try:
+        return chamber_runtime().hil is not None
+    except ChamberSafetyError:
+        return False
 
 
 # Role-driven navigation is presentation only; all service mutations are guarded.
 def _server_navigation_context() -> NavigationContext:
     actor = current_actor()
-    routes = {"/", "/profiles", "/history", "/logs", "/settings"}
+    routes = {"/", "/chambers", "/profiles", "/history", "/logs", "/settings"}
     # Lease administration remains available to both roles that are already
     # authorized to control a chamber. Viewers do not see or enter this page.
     if actor is not None and actor.role in (Role.ADMIN, Role.OPERATOR):
@@ -192,7 +205,7 @@ def _server_navigation_context() -> NavigationContext:
         authenticated=actor is not None,
         role=actor.role.value if actor else None,
         permitted_routes=frozenset(routes) if actor else frozenset(),
-        physical_hil=_HIL is not None,
+        physical_hil=_selected_is_physical(),
     )
 
 
@@ -218,6 +231,17 @@ register_pages(
     run_exporter=RunExportService(_run_journal_store, get_security),
     discovery_provider=lambda network: discover_votsch_chambers(network),
 )
+def _editor_for(chamber_id: str):
+    from .pages.profiles import get_profile_editor_service
+    return get_profile_editor_service(chamber_id)
+
+
+register_chambers_page(registry_provider=chamber_registry, selected_id=selected_chamber_id,
+                       select=select_chamber, dashboard_provider=get_dashboard_service,
+                       groups_provider=group_runs, editor_provider=_editor_for,
+                       discovery_provider=lambda network: discover_votsch_chambers(network))
+install_header_extension(
+    lambda: render_chamber_selector(chamber_registry, selected_chamber_id, select_chamber))
 
 
 CSS = (Path(__file__).parent / "assets" / "style.css").read_text(encoding="utf-8")
@@ -239,7 +263,15 @@ def _panel_title(icon: str, title: str) -> None:
 def dashboard() -> None:
     if not require_authenticated_page():
         return
-    service = get_dashboard_service()
+    try:
+        service = get_dashboard_service()
+    except ChamberSafetyError:
+        ui.navigate.to("/chambers")  # nothing online: recover a chamber there
+        return
+    # Bind this page to ONE chamber for its whole lifetime: handlers
+    # never follow a later selection change in another tab.
+    _rt = chamber_runtime(service.chamber_id)
+    watch_chamber_runtime(_REGISTRY, service.chamber_id)
 
     def scroll_to(section: str) -> None:
         # Section names are fixed in this module, never user-controlled.
@@ -262,7 +294,7 @@ def dashboard() -> None:
             if action == "stop" else f"PENDING — {action}")
         try:
             result = await asyncio.to_thread(
-                _manual_service.command, session, csrf, service.chamber_id,
+                _rt.manual.command, session, csrf, service.chamber_id,
                 action, **kw)
         except Exception as exc:
             # Mutation-time G08 checks deny forged/revoked sessions. Other
@@ -284,16 +316,30 @@ def dashboard() -> None:
             ui.notify(result.message, color="warning")
         refresh_manual()
 
-    def use_suggestion() -> None:
+    shown_presets: list[tuple[float, ...] | None] = [None]
+
+    def use_suggestion(value: float) -> None:
         # Cosmetic text-field helper: never dispatch a preset automatically.
-        if preset_select.value is not None:
-            target_input.value = preset_select.value
+        target_input.value = value
+
+    def render_presets(values: tuple[float, ...]) -> None:
+        if values == shown_presets[0]:
+            return
+        shown_presets[0] = values
+        preset_row.clear()
+        with preset_row:
+            if values:
+                ui.label("Suggestions:").classes("preset-caption")
+            for value in values:
+                ui.button(f"{value:g} °C", on_click=lambda v=value: use_suggestion(v)).props(
+                    "outline dense no-caps size=sm").classes("preset-chip").tooltip(
+                        "Fills the target field only — press Set Target to send")
 
     def refresh_manual() -> None:
         if not require_authenticated_page(touch=False):
             return
         try:
-            data = _manual_service.view(active_tokens()[0], service.chamber_id)
+            data = _rt.manual.view(active_tokens()[0], service.chamber_id)
         except Exception:
             outcome_label.set_text("UNKNOWN — manual status unavailable")
             for b in (start_button, set_button):
@@ -314,13 +360,7 @@ def dashboard() -> None:
             (stop_button, data.can_stop),
         ):
             button.enable() if available else button.disable()
-        choices = {n: f"{n:g} °C · suggestion only"
-                   for n in data.presets_c}
-        if choices != preset_select.options:
-            preset_select.options = choices
-            if preset_select.value not in choices:
-                preset_select.value = None
-            preset_select.update()
+        render_presets(tuple(data.presets_c))
         if data.last_command:
             outcome_label.set_text(
                 f"{data.last_command.state.value} · {data.last_command.action} · "
@@ -344,13 +384,14 @@ def dashboard() -> None:
                         "Test Control Platform · "
                         f"Signed in: {current_actor().username} ({current_actor().role.value})"
                     ).classes("top-subtitle")
+                render_header_extension()
                 with ui.row().classes("items-center no-wrap gap-3"):
                     with ui.column().classes("items-end gap-0"):
                         backend_label = ui.label(
-                            "● SIMULATION · UNKNOWN" if _HIL is None else "● PHYSICAL HIL · UNKNOWN"
+                            "● SIMULATION · UNKNOWN" if _rt.hil is None else "● PHYSICAL HIL · UNKNOWN"
                         ).classes("demo-status")
                         backend_id_label = ui.label(
-                            f"Backend: {'fake' if _HIL is None else 'votsch'} · {service.chamber_id}"
+                            f"Backend: {'fake' if _rt.hil is None else 'votsch'} · {service.chamber_id}"
                         ).classes("text-xs text-grey-4")
                         clock_label = ui.label("").classes("text-xs text-grey-4")
                     ui.button("Sign out", icon="logout", on_click=logout).props("flat dense")
@@ -358,9 +399,9 @@ def dashboard() -> None:
             with ui.column().classes("dashboard gap-0").props('id="dashboard-content"'):
                 ui.label(
                     "SIMULATION ONLY — G04/G08-min authorized manual control. Physical hardware I/O is disabled."
-                    if _HIL is None else
-                    f"SUPERVISED PHYSICAL HIL — Vötsch SN {_HIL.expected_serial} at {_HIL.address}, "
-                    f"software envelope {_HIL.temperature_min_c:g}–{_HIL.temperature_max_c:g} °C. "
+                    if _rt.hil is None else
+                    f"SUPERVISED PHYSICAL HIL — Vötsch SN {_rt.hil.expected_serial} at {_rt.hil.address}, "
+                    f"software envelope {_rt.hil.temperature_min_c:g}–{_rt.hil.temperature_max_c:g} °C. "
                     "A person must be at the chamber; its own controls and emergency stop remain primary."
                 ).classes("demo-banner w-full")
                 with ui.element("div").classes("top-grid"):
@@ -376,91 +417,86 @@ def dashboard() -> None:
                                     "Stop", icon="stop",
                                     on_click=lambda: execute_manual("stop")).props(
                                         "color=deep-orange no-caps").disable().classes("toolbar-button")
-                        ui.separator()
-                        # The top of the chamber card always identifies the
-                        # configured device; a separate line distinguishes
-                        # configured identity from live verified readback.
-                        with ui.element("div").classes("chamber-identity-grid"):
-                            with ui.column().classes("chamber-identity-field gap-1"):
-                                ui.label("Chamber").classes("chamber-identity-caption")
+                        # Identity strip: configured device on one line, then a
+                        # status chip separating configuration from verified readback.
+                        with ui.column().classes("cc-identity gap-0"):
+                            with ui.row().classes("items-center gap-2 no-wrap w-full"):
+                                ui.icon("science" if _rt.hil is None
+                                        else "precision_manufacturing").classes("cc-icon")
                                 chamber_name_label = ui.label(
-                                    f"Simulator · {service.chamber_id}" if _HIL is None
+                                    f"Simulator · {service.chamber_id}" if _rt.hil is None
                                     else f"Vötsch chamber · {service.chamber_id}"
-                                ).classes("chamber-identity-value")
-                            with ui.column().classes("chamber-identity-field gap-1"):
-                                ui.label("IP address").classes("chamber-identity-caption")
-                                chamber_ip_label = ui.label(
-                                    "Not applicable (simulation)" if _HIL is None
-                                    else _HIL.address
-                                ).classes("chamber-identity-value")
-                            with ui.column().classes("chamber-identity-field gap-1"):
-                                ui.label("Serial number").classes("chamber-identity-caption")
-                                chamber_serial_label = ui.label(
-                                    "Not applicable (simulation)" if _HIL is None
-                                    else _HIL.expected_serial
-                                ).classes("chamber-identity-value")
-                        chamber_identity_status_label = ui.label(
-                            "Simulation — no physical chamber connected" if _HIL is None
-                            else "Configured identity — not yet verified"
-                        ).classes("chamber-identity-status")
-                        with ui.element("div").classes("metric-row"):
-                            with ui.column().classes("metric gap-1"):
+                                ).classes("cc-name")
+                                chamber_identity_status_label = ui.label(
+                                    "Simulation — no physical chamber connected" if _rt.hil is None
+                                    else "Configured identity — not yet verified"
+                                ).classes("cc-chip")
+                            with ui.row().classes("cc-meta items-center gap-3"):
+                                with ui.row().classes("items-center gap-1 no-wrap"):
+                                    ui.label("IP address").classes("cc-meta-key")
+                                    chamber_ip_label = ui.label(
+                                        "Not applicable (simulation)" if _rt.hil is None
+                                        else _rt.hil.address).classes("cc-meta-value")
+                                with ui.row().classes("items-center gap-1 no-wrap"):
+                                    ui.label("Serial number").classes("cc-meta-key")
+                                    chamber_serial_label = ui.label(
+                                        "Not applicable (simulation)" if _rt.hil is None
+                                        else _rt.hil.expected_serial).classes("cc-meta-value")
+                        # Readout: what the chamber is doing right now.
+                        with ui.element("div").classes("cc-readout"):
+                            with ui.column().classes("gap-0"):
                                 ui.label("Measured").classes("metric-caption")
                                 current_label = ui.label("—").classes("metric-value")
-                            with ui.column().classes("metric gap-1"):
+                            ui.icon("arrow_forward").classes("cc-arrow")
+                            with ui.column().classes("gap-0"):
                                 ui.label("Setpoint").classes("metric-caption")
-                                manual_target_label = ui.label("—").classes("metric-value")
-                            with ui.column().classes("metric gap-1"):
-                                ui.label("State").classes("metric-caption")
-                                status_label = ui.label("UNKNOWN").classes("status-pill")
-                                quality_label = ui.label("Awaiting telemetry").classes("text-xs text-grey-7")
-                        with ui.element("div").classes("control-grid single-section"):
-                            # Target: what the chamber should do.
-                            with ui.column().classes("control-section gap-2"):
-                                ui.label("Target").classes("section-title")
-                                with ui.row().classes("control-row"):
-                                    target_input = ui.number(
-                                        "Target °C", value=23.0, step=0.5).props(
-                                            "outlined dense").classes("control-field")
-                                    set_button = ui.button(
-                                        "Set Target", icon="thermostat",
-                                        on_click=lambda: execute_manual("set_temperature")).props(
-                                            "unelevated color=primary no-caps").disable().classes(
-                                                "control-button")
-                                with ui.row().classes("control-row"):
-                                    preset_select = ui.select(
-                                        options={}, label="Suggested targets only").props(
-                                            "outlined dense").classes("control-field")
-                                    ui.button("Fill target", icon="edit",
-                                              on_click=use_suggestion).props(
-                                                  "outline no-caps").classes("control-button")
-                                # Saved profiles: same service/runner as /profiles.
-                                profile_ui.render_controls()
-                                with ui.column().classes("gap-0"):
-                                    ui.label("Simulated capability range (not site-certified)" if _HIL is None
-                                             else "HIL software envelope (not site-certified)").classes(
-                                                 "metric-caption")
-                                    limits_label = ui.label("Waiting for backend capabilities").classes(
-                                        "font-medium")
-                                    ramp_detail_label = ui.label(
-                                        "Gradients/modes unavailable; no ramp writes").classes(
-                                            "text-xs text-grey-7")
-                        # Status footer: last outcome and standing safety notes.
-                        with ui.column().classes("control-status gap-1"):
+                                manual_target_label = ui.label("—").classes(
+                                    "metric-value cc-setpoint")
+                            with ui.column().classes("cc-state gap-1"):
+                                status_label = ui.label("UNKNOWN").classes(
+                                    "status-pill state-unknown")
+                                quality_label = ui.label("Awaiting telemetry").classes(
+                                    "cc-quality")
+                        # Target: what the chamber should do.
+                        with ui.column().classes("cc-section gap-1"):
+                            ui.label("Target").classes("section-title")
+                            with ui.row().classes("control-row"):
+                                target_input = ui.number(
+                                    "Target °C", value=23.0, step=0.5).props(
+                                        "outlined dense").classes("control-field")
+                                set_button = ui.button(
+                                    "Set Target", icon="thermostat",
+                                    on_click=lambda: execute_manual("set_temperature")).props(
+                                        "unelevated color=primary no-caps").disable().classes(
+                                            "control-button")
+                            # Suggestions only fill the field; nothing is sent.
+                            preset_row = ui.row().classes("preset-row")
+                        with ui.column().classes("cc-section gap-1"):
+                            # Saved profiles: same service/runner as /profiles.
+                            profile_ui.render_controls()
+                        # Footer: last outcome, envelope and standing safety notes.
+                        with ui.column().classes("control-status gap-0"):
                             outcome_label = ui.label("IDLE — no manual command").classes("outcome-line")
+                            with ui.row().classes("cc-foot items-center gap-1"):
+                                ui.label("Simulated range (not site-certified):" if _rt.hil is None
+                                         else "HIL software envelope (not site-certified):")
+                                limits_label = ui.label("waiting for backend capabilities").classes(
+                                    "font-medium")
+                                ui.label("·")
+                                ramp_detail_label = ui.label(
+                                    "Gradients/modes unavailable; no ramp writes")
                             capability_detail_label = ui.label("Capabilities unverified").classes(
-                                "text-xs text-orange-9")
+                                "cc-warn")
                             ui.label(
                                 "Web STOP is a best-effort control command, not an emergency stop."
-                            ).classes("text-xs text-orange-9")
-
+                            ).classes("cc-warn")
 
                     with ui.column().classes("panel"):
                         profile_ui.render_card()
 
                 with ui.column().classes("panel chart-panel"):
                     with ui.row().classes("panel-head"):
-                        _panel_title("show_chart", f"Temperature Graph ({_MODE})")
+                        _panel_title("show_chart", f"Temperature Graph ({_rt.mode})")
                         with ui.row().classes("items-center gap-2"):
                             range_toggle = ui.toggle(["1h", "6h", "12h", "24h"], value="6h").props(
                                 "dense no-caps")
@@ -548,13 +584,16 @@ def dashboard() -> None:
         capability = project_capabilities(view)
         identity = view.identity
         chamber_details = project_chamber_identity(
-            view, configured_address=_HIL.address if _HIL is not None else None,
-            expected_serial=_HIL.expected_serial if _HIL is not None else None,
+            view, configured_address=_rt.hil.address if _rt.hil is not None else None,
+            expected_serial=_rt.hil.expected_serial if _rt.hil is not None else None,
         )
         chamber_name_label.set_text(chamber_details.chamber)
         chamber_ip_label.set_text(chamber_details.ip_address)
         chamber_serial_label.set_text(chamber_details.serial_number)
         chamber_identity_status_label.set_text(chamber_details.identity_status)
+        identity_tone = ("ok" if chamber_details.identity_status == "Live identity verified"
+                         else "sim" if _rt.hil is None else "warn")
+        chamber_identity_status_label.classes(replace=f"cc-chip {identity_tone}")
         backend_label.set_text(f"● {display.mode} · {display.quality} · {display.operation}")
         backend_id_label.set_text(
             f"Backend: {identity.backend_id} · {view.chamber_id}" if identity
@@ -563,15 +602,20 @@ def dashboard() -> None:
         current_label.set_text(display.measured)
         manual_target_label.set_text(display.setpoint)
         status_label.set_text(display.operation)
-        quality_label.set_text(f"Quality: {display.quality} · {display.message} · "
-                               f"sample: {display.sampled_utc}")
+        state_tone = {"RUNNING": "run", "STOPPED": "stop", "FAULT": "fault"}.get(
+            display.operation, "unknown")
+        status_label.classes(replace=f"status-pill state-{state_tone}")
+        good = display.quality == "GOOD"
+        quality_label.set_text(f"{display.quality} · {display.sampled_utc}" if good
+                               else f"{display.quality} · {display.message}")
+        quality_label.classes(replace="cc-quality" if good else "cc-quality bad")
         limits_label.set_text(capability.temperature_range)
         capability_detail_label.set_text(
             "SIMULATED manual control — requires operator lease and fresh readback; "
             "physical device writes disabled"
             if identity and identity.is_simulation and view.capabilities
             else "PHYSICAL HIL manual control — requires operator lease and fresh device readback"
-            if identity and _HIL is not None and view.capabilities
+            if identity and _rt.hil is not None and view.capabilities
             else capability.controls_locked_reason)
         ramp_detail_label.set_text(f"Ramp up: {capability.ramp_up} · "
                                    f"ramp down: {capability.ramp_down}")
@@ -598,6 +642,59 @@ def dashboard() -> None:
     profile_ui.begin_refresh()
 
 
+def _render_lan_switch_panel() -> None:
+    """ADMIN: allow physical chambers on this LAN server (no restart needed)."""
+    registry = chamber_registry()
+    with ui.column().classes("panel gap-3"):
+        _panel_title("lan", "Physical chambers over LAN")
+        if not registry.lan_relevant:
+            ui.label("This server is not in LAN mode; the switch does not apply here."
+                     ).classes("text-sm text-grey-7")
+        ui.label("Allowed by default. When off, adding or reconnecting a physical "
+                 "chamber is refused on this LAN server. Takes effect immediately for "
+                 "the next add or reconnect; chambers already connected stay connected. "
+                 "Saved on the server and kept across restarts.").classes("text-sm")
+        if registry.lan_locked:
+            ui.label("Locked off: the server was started with CHAMBER_HIL_ALLOW_LAN=0. "
+                     "Restart without it to change this here.").classes(
+                         "font-bold text-negative")
+        status = ui.label().classes("font-bold")
+        allow = ui.switch("Allow physical chambers over LAN",
+                          value=registry.lan_allowed)
+        password = ui.input("Administrator password to save LAN setting",
+                            password=True).props(
+            "autocomplete=current-password").classes("w-full")
+        if registry.lan_locked:
+            allow.disable()
+            password.disable()
+
+        def show() -> None:
+            status.set_text("Current: " + ("ALLOWED" if registry.lan_allowed else "REFUSED"))
+        show()
+
+        async def save() -> None:
+            if not require_authenticated_page(touch=False):
+                return
+            session, csrf = active_tokens()
+            try:
+                await registry.set_allow_lan(session, csrf, password.value or "",
+                                             bool(allow.value))
+            except Exception as exc:
+                ui.notify(f"Not saved: {exc}", color="negative", multi_line=True)
+                allow.value = registry.lan_allowed
+                return
+            finally:
+                password.value = ""
+            show()
+            ui.notify("Physical chambers over LAN " +
+                      ("allowed" if registry.lan_allowed else "refused"), color="positive")
+
+        save_button = ui.button("Save LAN setting", icon="save", on_click=save).props(
+            "outline no-caps")
+        if registry.lan_locked:
+            save_button.disable()
+
+
 @ui.page("/admin")
 def admin_page() -> None:
     """Operator-lease administration, separate from routine chamber control."""
@@ -607,7 +704,15 @@ def admin_page() -> None:
     if actor is None or actor.role not in (Role.ADMIN, Role.OPERATOR):
         ui.navigate.to("/")
         return
-    service = get_dashboard_service()
+    try:
+        service = get_dashboard_service()
+    except ChamberSafetyError:
+        ui.navigate.to("/chambers")  # nothing online: recover a chamber there
+        return
+    # Bind this page to ONE chamber for its whole lifetime: handlers
+    # never follow a later selection change in another tab.
+    _rt = chamber_runtime(service.chamber_id)
+    watch_chamber_runtime(_REGISTRY, service.chamber_id)
 
     async def execute_lease_action(action: str) -> None:
         if not require_authenticated_page(touch=False):
@@ -616,7 +721,7 @@ def admin_page() -> None:
         outcome_label.set_text(f"PENDING — {action}")
         try:
             result = await asyncio.to_thread(
-                _manual_service.command, session, csrf, service.chamber_id, action)
+                _rt.manual.command, session, csrf, service.chamber_id, action)
         except Exception as exc:
             from .security.auth import AuthenticationError, AuthorizationError
             denied = isinstance(exc, (AuthenticationError, AuthorizationError))
@@ -645,7 +750,7 @@ def admin_page() -> None:
         if not require_authenticated_page(touch=False):
             return
         try:
-            data = _manual_service.view(active_tokens()[0], service.chamber_id)
+            data = _rt.manual.view(active_tokens()[0], service.chamber_id)
         except Exception:
             lease_label.set_text("Lease state: UNKNOWN")
             health_label.set_text("Controller status unavailable")
@@ -798,7 +903,7 @@ def admin_page() -> None:
                 with ui.column().classes("gap-0"):
                     ui.label("Admin").classes("top-title")
                     ui.label(
-                        f"{_MODE.upper()} · Chamber administration · Signed in: {actor.username} "
+                        f"{_rt.mode.upper()} · Chamber administration · Signed in: {actor.username} "
                         f"({actor.role.value})").classes("top-subtitle")
                 ui.button("Sign out", icon="logout", on_click=logout).props("flat dense")
 
@@ -1016,6 +1121,7 @@ def admin_page() -> None:
                                         security_confirm.close()
                                         await apply_security_profile()
                                     ui.button("Confirm", on_click=confirm_profile_change)
+                    _render_lan_switch_panel()
 
     ui.timer(1.0, refresh_lease, immediate=False)
     refresh_lease()

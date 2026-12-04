@@ -1,8 +1,13 @@
-"""NiceGUI chamber scan smoke: discovery does not connect or save hardware."""
+"""NiceGUI chamber auto-detect and physical add on the Chambers page.
+
+Discovery is read-only and never saves or connects. Adding a physical chamber
+is exercised with the Vötsch connection patched to fail, so no socket is opened
+(the chamber is saved and shown offline).
+"""
 from __future__ import annotations
 
 import asyncio
-
+import json
 from dataclasses import dataclass
 from typing import Callable
 
@@ -26,107 +31,86 @@ class Candidate:
     serial_number: str
 
 
-async def test_admin_can_scan_and_select_without_saving(
-        create_user: Callable[[], User], monkeypatch, tmp_path):
+async def _admin(create_user, monkeypatch, tmp_path, discovery=None, store=None,
+                 password="admin"):
     from chamber_web import main as application
     from chamber_web.security import nicegui as security_ui
     from chamber_web.security.auth import SecurityStore
 
-    store = SecurityStore(tmp_path / "security")
-    store.provision_factory_admin()
+    if store is None:
+        store = SecurityStore(tmp_path / "security")
+        store.provision_factory_admin()
     monkeypatch.setattr(security_ui, "_store", store)
     monkeypatch.setattr(application._manual_service, "_security", store)
     monkeypatch.setattr(application._manual_service._authorized, "_security", store)
-    scopes = []
-    def fake_discovery(network):
-        scopes.append(network)
-        return [Candidate("192.168.10.20", "LabEvent T", "ABC123")]
-    monkeypatch.setattr(application, "discover_votsch_chambers", fake_discovery)
+    if discovery is not None:
+        monkeypatch.setattr(application, "discover_votsch_chambers", discovery)
     monkeypatch.setenv("CHAMBER_SECURITY_DIR", str(tmp_path / "storage"))
-
     user = create_user()
     await user.open("/login")
     user.find("Username").type("admin")
-    user.find("Password").type("admin")
+    user.find("Password").type(password)
     user.find("Sign in").click()
     await user.should_see("Signed in: admin (ADMIN)", retries=30)
-    await user.open("/settings")
-    await user.should_see("Auto-detect chambers", retries=30)
+    await user.open("/chambers")
+    await user.should_see("Add a chamber", retries=30)
+    return application, user
+
+
+async def _choose_votsch(user):
+    from nicegui import ui
+    for element in user.find(ui.select).elements:
+        if getattr(element, "props", {}).get("label") == "Driver":
+            element.set_value("votsch")
+            await user.should_see("Auto-detect chambers", retries=30)
+            return
+    raise AssertionError("Driver select not found")
+
+
+async def test_admin_can_scan_and_select_without_saving(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    scopes = []
+
+    def fake_discovery(network):
+        scopes.append(network)
+        return [Candidate("192.168.10.20", "LabEvent T", "ABC123")]
+    application, user = await _admin(create_user, monkeypatch, tmp_path, fake_discovery)
+    await _choose_votsch(user)
     user.find("Chamber IP or private subnet").type("192.168.10.0/24")
     user.find("Auto-detect chambers").click()
     await user.should_see("ABC123", retries=30)
     user.find("Select").click()
-    await user.should_see("Expected serial number", retries=30)
+    await user.should_see("Address and serial filled", retries=30)
     assert scopes == ["192.168.10.0/24"]
-    # Selection is an unsaved draft; no HIL authorization or physical I/O.
-    assert not (tmp_path / "storage" / "chamber_settings.json").exists()
+    # Selection is an unsaved draft; no chamber added, nothing saved.
+    assert not (tmp_path / "storage" / "chambers.json").exists()
+    assert [s.chamber_id for s in application.chamber_registry().slots()] == ["demo-chamber"]
 
 
-async def test_verify_configured_ip_and_scan_local_override(
+async def test_verify_configured_ip_uses_the_address_field(
         create_user: Callable[[], User], monkeypatch, tmp_path):
-    from chamber_web import main as application
-    from chamber_web.pages import chamber_config
-    from chamber_web.hil.chamber_settings import ChamberSettings
-    from chamber_web.security import nicegui as security_ui
-    from chamber_web.security.auth import SecurityStore
-
-    # Show the physical connection form in this simulation-only UI test.
-    monkeypatch.setattr(chamber_config, "load_settings",
-                        lambda: ChamberSettings(chamber_type="votsch"))
-    store = SecurityStore(tmp_path / "security")
-    store.provision_factory_admin()
-    monkeypatch.setattr(security_ui, "_store", store)
-    monkeypatch.setattr(application._manual_service, "_security", store)
-    monkeypatch.setattr(application._manual_service._authorized, "_security", store)
     scopes = []
 
     def fake_discovery(scope):
         scopes.append(scope)
         return [Candidate("192.168.10.20", "LabEvent T", "ABC123")] if scope else []
-
-    monkeypatch.setattr(application, "discover_votsch_chambers", fake_discovery)
-    monkeypatch.setenv("CHAMBER_SECURITY_DIR", str(tmp_path / "storage"))
-    user = create_user()
-    await user.open("/login")
-    user.find("Username").type("admin")
-    user.find("Password").type("admin")
-    user.find("Sign in").click()
-    await user.should_see("Signed in: admin (ADMIN)", retries=30)
-    await user.open("/settings")
-    # The original IP configuration field now works as an explicit probe input.
+    _, user = await _admin(create_user, monkeypatch, tmp_path, fake_discovery)
+    await _choose_votsch(user)
     user.find("IP address (private IPv4)").type("192.168.10.20")
     user.find("Verify this IP").click()
     await user.should_see("ABC123", retries=30)
     assert scopes == ["192.168.10.20"]
-    assert not (tmp_path / "storage" / "chamber_settings.json").exists()
 
 
 async def test_discovery_failure_displays_specific_error(
         create_user: Callable[[], User], monkeypatch, tmp_path):
-    from chamber_web import main as application
-    from chamber_web.security import nicegui as security_ui
-    from chamber_web.security.auth import SecurityStore
-
-    store = SecurityStore(tmp_path / "security")
-    store.provision_factory_admin()
-    monkeypatch.setattr(security_ui, "_store", store)
-    monkeypatch.setattr(application._manual_service, "_security", store)
-    monkeypatch.setattr(application._manual_service._authorized, "_security", store)
     scopes = []
 
     def fake_discovery(scope):
         scopes.append(scope)
         raise RuntimeError("TCP 2049 connection refused; check S!MPAC service")
-
-    monkeypatch.setattr(application, "discover_votsch_chambers", fake_discovery)
-    monkeypatch.setenv("CHAMBER_SECURITY_DIR", str(tmp_path / "storage"))
-    user = create_user()
-    await user.open("/login")
-    user.find("Username").type("admin")
-    user.find("Password").type("admin")
-    user.find("Sign in").click()
-    await user.should_see("Signed in: admin (ADMIN)", retries=30)
-    await user.open("/settings")
+    _, user = await _admin(create_user, monkeypatch, tmp_path, fake_discovery)
+    await _choose_votsch(user)
     user.find("Chamber IP or private subnet").type("192.168.1.42")
     user.find("Auto-detect chambers").click()
     await user.should_see("TCP 2049 connection refused", retries=30)
@@ -135,36 +119,15 @@ async def test_discovery_failure_displays_specific_error(
 
 async def test_scan_local_networks_ignores_configured_ip(
         create_user: Callable[[], User], monkeypatch, tmp_path):
-    from chamber_web import main as application
-    from chamber_web.pages import chamber_config
-    from chamber_web.hil.chamber_settings import ChamberSettings
-    from chamber_web.security import nicegui as security_ui
-    from chamber_web.security.auth import SecurityStore
-
-    monkeypatch.setattr(chamber_config, "load_settings", lambda: ChamberSettings(
-        chamber_type="votsch", address="192.168.10.20"))
-    store = SecurityStore(tmp_path / "security")
-    store.provision_factory_admin()
-    monkeypatch.setattr(security_ui, "_store", store)
-    monkeypatch.setattr(application._manual_service, "_security", store)
-    monkeypatch.setattr(application._manual_service._authorized, "_security", store)
     scopes = []
 
     def fake_discovery(scope):
         scopes.append(scope)
         return []
-
-    monkeypatch.setattr(application, "discover_votsch_chambers", fake_discovery)
-    monkeypatch.setenv("CHAMBER_SECURITY_DIR", str(tmp_path / "storage"))
-    user = create_user()
-    await user.open("/login")
-    user.find("Username").type("admin")
-    user.find("Password").type("admin")
-    user.find("Sign in").click()
-    await user.should_see("Signed in: admin (ADMIN)", retries=30)
-    await user.open("/settings")
+    _, user = await _admin(create_user, monkeypatch, tmp_path, fake_discovery)
+    await _choose_votsch(user)
+    user.find("IP address (private IPv4)").type("192.168.10.20")
     user.find("Scan local networks").click()
-    # Give NiceGUI's async click handler a deterministic scheduling opportunity.
     for _ in range(30):
         if scopes:
             break
@@ -172,14 +135,32 @@ async def test_scan_local_networks_ignores_configured_ip(
     assert scopes == [None]
     await user.should_see("No compatible Vötsch/Weiss chambers", retries=30)
 
+
+def _no_socket(monkeypatch):
+    """Physical connect fails before any network I/O; the chamber is saved offline."""
+    from chamber_web.adapters import votsch
+    from chamber_web.domain.chamber import ChamberConnectionError
+
+    calls = []
+
+    def refuse(self):
+        calls.append(self._ip)
+        raise ChamberConnectionError("test: connection disabled")
+    monkeypatch.setattr(votsch.VotschBackend, "connect", refuse)
+    return calls
+
+
+async def _fill_physical(user):
+    await _choose_votsch(user)
+    user.find("Chamber ID (letters, digits, _ or -)").type("lab-1")
+    user.find("IP address (private IPv4)").type("192.168.10.20")
+    user.find("Expected serial number").type("ABC123")
+
+
 @pytest.mark.parametrize("changed_password", [False, True])
-async def test_physical_chamber_settings_save_with_factory_pin_warning(
+async def test_physical_chamber_add_with_factory_pin_warning(
         create_user: Callable[[], User], monkeypatch, tmp_path, changed_password):
-    """Browser save succeeds with factory PIN; no hardware connection or actuation."""
-    from chamber_web import main as application
-    from chamber_web.hil.chamber_settings import ChamberSettings, load_settings
-    from chamber_web.pages import chamber_config
-    from chamber_web.security import nicegui as security_ui
+    """Adding succeeds with a factory PIN (advisory only); no hardware connection."""
     from chamber_web.security.auth import SecurityStore
 
     store = SecurityStore(tmp_path / "security")
@@ -192,75 +173,75 @@ async def test_physical_chamber_settings_save_with_factory_pin_warning(
         store = SecurityStore(tmp_path / "security")  # simulate restart
         password = "ChangedPassword#123"
         assert store.factory_credentials_active() == (False, True)
-    monkeypatch.setattr(security_ui, "_store", store)
-    monkeypatch.setattr(application._manual_service, "_security", store)
-    monkeypatch.setattr(application._manual_service._authorized, "_security", store)
-    monkeypatch.setenv("CHAMBER_SECURITY_DIR", str(tmp_path / "storage"))
-    mock_settings = ChamberSettings(
-        chamber_type="votsch", chamber_id="lab-1", address="192.168.10.20",
-        expected_serial="ABC123", temperature_min_c=15.0, temperature_max_c=35.0,
-        person_present_acknowledged=True)
-    monkeypatch.setattr(chamber_config, "load_settings", lambda: mock_settings)
-
-    user = create_user()
-    await user.open("/login")
-    user.find("Username").type("admin")
-    user.find("Password").type(password)
-    user.find("Sign in").click()
-    await user.should_see("Signed in: admin (ADMIN)", retries=30)
-    await user.open("/settings")
-    await user.should_see("Security advisory only", retries=30)
-    user.find("Current administrator password (required to save)").type(password)
-    user.find("Save chamber settings").click()
-    await user.should_see("Saved (applies after restart): Vötsch", retries=30)
-    target = tmp_path / "storage" / "chamber_settings.json"
-    for _ in range(30):
-        if target.exists():
-            break
-        await asyncio.sleep(0.05)
+    calls = _no_socket(monkeypatch)
+    application, user = await _admin(create_user, monkeypatch, tmp_path, store=store,
+                                     password=password)
+    await _fill_physical(user)
+    user.find("Current administrator password").type(password)
+    user.find("Add chamber").click()
+    await user.should_see("saved but offline", retries=50)
+    await user.should_see("factory PIN" if changed_password else "Factory administrator", retries=30)
+    target = tmp_path / "storage" / "chambers.json"
     assert target.exists()
-    assert load_settings(target).address == "192.168.10.20"
+    saved = json.loads(target.read_text(encoding="utf-8"))["chambers"]
+    assert {(c["chamber_id"], c["address"]) for c in saved} >= {("lab-1", "192.168.10.20")}
+    assert calls == ["192.168.10.20"]
+    assert not application.chamber_registry().slot("lab-1").online
     assert store.factory_credentials_active() == (
         (False, True) if changed_password else (True, True))
 
 
-async def test_settings_toggle_lab_mode_and_clear_legacy_h02(
+async def test_physical_chamber_add_gets_full_control_without_mode_choice(
         create_user: Callable[[], User], monkeypatch, tmp_path):
-    """The H02 form is gone; one checkbox enables unattended physical profiles."""
-    from chamber_web import main as application
-    from chamber_web.hil.chamber_settings import ChamberSettings, load_settings
-    from chamber_web.pages import chamber_config
-    from chamber_web.security import nicegui as security_ui
-    from chamber_web.security.auth import SecurityStore
+    _no_socket(monkeypatch)
+    _, user = await _admin(create_user, monkeypatch, tmp_path)
+    await _fill_physical(user)
+    await user.should_see("Operators get full control")
+    for gone in ("Supervised operation: a trained person is present at this chamber",
+                 "Isolated lab mode (unattended profile runs)",
+                 "Supervised Operational Mode (independent watchdog required)"):
+        await user.should_not_see(gone)
+    user.find("Current administrator password").type("admin")
+    user.find("Add chamber").click()
+    await user.should_see("saved but offline", retries=50)
+    saved = json.loads((tmp_path / "storage" / "chambers.json").read_text(
+        encoding="utf-8"))["chambers"]
+    entry = next(c for c in saved if c["chamber_id"] == "lab-1")
+    assert entry["lab_mode"] is True
+    assert entry["operational_mode"] is False
+    assert entry["h02_permit_file"] == "" and entry["h02_witness"] == ""
 
-    store = SecurityStore(tmp_path / "security")
-    store.provision_factory_admin()
-    monkeypatch.setattr(security_ui, "_store", store)
-    monkeypatch.setattr(application._manual_service, "_security", store)
-    monkeypatch.setattr(application._manual_service._authorized, "_security", store)
-    monkeypatch.setenv("CHAMBER_SECURITY_DIR", str(tmp_path / "storage"))
-    monkeypatch.setattr(chamber_config, "load_settings", lambda: ChamberSettings(
-        chamber_type="votsch", chamber_id="lab-1", address="192.168.10.20",
-        expected_serial="ABC123", temperature_min_c=15.0, temperature_max_c=35.0,
-        h02_permit_file="/old/permit.json", h02_witness="old-witness"))
 
-    user = create_user()
-    await user.open("/login")
-    user.find("Username").type("admin")
-    user.find("Password").type("admin")
-    user.find("Sign in").click()
-    await user.should_see("Signed in: admin (ADMIN)", retries=30)
-    await user.open("/settings")
-    user.find("Enable unattended profile runs on this chamber "
-              "(isolated lab mode)").click()
-    user.find("Current administrator password (required to save)").type("admin")
-    user.find("Save chamber settings").click()
-    await user.should_see("Saved (applies after restart): Vötsch", retries=30)
-    target = tmp_path / "storage" / "chamber_settings.json"
-    for _ in range(30):
-        if target.exists():
-            break
-        await asyncio.sleep(0.05)
-    stored = load_settings(target)
-    assert stored is not None and stored.lab_mode is True
-    assert stored.h02_permit_file == "" and stored.h02_witness == ""
+async def test_invalid_physical_chamber_is_refused_without_connecting(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    calls = _no_socket(monkeypatch)
+    _, user = await _admin(create_user, monkeypatch, tmp_path)
+    await _choose_votsch(user)
+    user.find("Chamber ID (letters, digits, _ or -)").type("bad-1")
+    user.find("IP address (private IPv4)").type("8.8.8.8")
+    user.find("Expected serial number").type("ABC123")
+    user.find("Current administrator password").type("admin")
+    user.find("Add chamber").click()
+    await user.should_see("Add refused", retries=50)
+    assert calls == []
+    assert not (tmp_path / "storage" / "chambers.json").exists()
+
+
+async def test_admin_lan_switch_applies_without_restart(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    from nicegui import ui
+
+    application, user = await _admin(create_user, monkeypatch, tmp_path)
+    registry = application.chamber_registry()
+    await user.open("/admin")
+    await user.should_see("Physical chambers over LAN", retries=30)
+    await user.should_see("Current: ALLOWED")
+    switch = user.find(kind=ui.switch, content="Allow physical chambers over LAN")
+    switch.click()
+    user.find("Administrator password to save LAN setting").type("admin")
+    user.find("Save LAN setting").click()
+    await user.should_see("Current: REFUSED", retries=30)
+    assert registry.lan_allowed is False
+    saved = json.loads((tmp_path / "storage" / "server_settings.json").read_text(
+        encoding="utf-8"))
+    assert saved["allow_lan"] is False and saved["saved_by"] == "admin"

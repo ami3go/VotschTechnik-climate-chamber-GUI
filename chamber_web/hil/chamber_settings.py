@@ -40,6 +40,23 @@ _HIL_ENV_KEYS = (
 )
 
 
+def adapter_is_physical(chamber_type: str) -> bool:
+    """Whether a chamber type (driver adapter key) talks to real hardware.
+
+    Built-in types answer without loading plugins; any other key must be a
+    registered adapter (MC-01), otherwise the type is refused.
+    """
+    if chamber_type == "simulator":
+        return False
+    if chamber_type == "votsch":
+        return True
+    from chamber_web.adapters.registry import default_adapter_registry
+    try:
+        return default_adapter_registry().is_physical(chamber_type)
+    except ChamberSafetyError as exc:
+        raise ChamberSafetyError("Unsupported chamber type") from exc
+
+
 @dataclass(frozen=True)
 class ChamberSettings:
     chamber_type: str = "simulator"
@@ -65,10 +82,16 @@ class ChamberSettings:
     driver_commit: str = ""
     saved_by: str = ""
     saved_at_utc: str = ""
+    # Display name on the Chambers page (MC-07); defaults to chamber_id.
+    label: str = ""
+
+    @property
+    def is_simulated(self) -> bool:
+        return not adapter_is_physical(self.chamber_type)
 
     def h02_environment(self) -> dict[str, str]:
         """``CHAMBER_H02_*`` mapping; empty when no permit is configured."""
-        if self.chamber_type == "simulator" or self.lab_mode or self.operational_mode or not (
+        if self.is_simulated or self.lab_mode or self.operational_mode or not (
                 self.h02_permit_file or self.h02_trusted_key):
             return {}
         return {
@@ -81,7 +104,7 @@ class ChamberSettings:
 
     def hil_environment(self) -> dict[str, str]:
         """Equivalent ``CHAMBER_HIL_*`` mapping; empty for the simulator."""
-        if self.chamber_type == "simulator":
+        if self.is_simulated:
             return {}
         return {
             "CHAMBER_HIL_CHAMBER_ID": self.chamber_id,
@@ -98,7 +121,7 @@ class ChamberSettings:
 
     def lab_environment(self) -> dict[str, str]:
         """``CHAMBER_LAB_MODE`` mapping for unattended physical profiles."""
-        if self.chamber_type == "simulator":
+        if self.is_simulated:
             return {}
         if self.operational_mode:
             return {"CHAMBER_OPERATIONAL_MODE": OPERATIONAL_ACKNOWLEDGEMENT}
@@ -108,11 +131,15 @@ class ChamberSettings:
 
     def validate(self) -> HilAuthorization | None:
         """Apply exactly the launch-time HIL rules; None for the simulator."""
-        if self.chamber_type not in CHAMBER_TYPES:
+        if not isinstance(self.chamber_type, str):
             raise ChamberSafetyError("Unsupported chamber type")
+        simulated = self.is_simulated  # refuses an unregistered type
         if self.lab_mode and self.operational_mode:
             raise ChamberSafetyError("Choose either isolated lab or operational mode")
-        if self.chamber_type == "simulator":
+        if len(self.label) > 64:
+            raise ChamberSafetyError("Chamber name must be at most 64 characters")
+        if simulated:
+            validate_chamber_id(self.chamber_id)
             if self.lab_mode or self.operational_mode:
                 raise ChamberSafetyError(
                     "Physical operating modes require a real chamber, not the simulator")
@@ -121,7 +148,7 @@ class ChamberSettings:
         if not (self.person_present_acknowledged or self.lab_mode or self.operational_mode):
             raise ChamberSafetyError(
                 "Physical chamber requires acknowledging that a person is present, "
-                "or enabling isolated lab mode")
+                "or enabling supervised operational or isolated lab mode")
         authorization = hil_authorization_from_env(self.hil_environment())
         self._validate_h02(authorization)
         return authorization
@@ -166,6 +193,29 @@ class ChamberSettings:
                     f"{installed[:12] or 'unknown/dirty'})")
 
 
+def settings_from_dict(data: dict) -> ChamberSettings:
+    """Strict field mapping from a stored JSON object (raises on bad types)."""
+    return ChamberSettings(
+        chamber_type=str(data["chamber_type"]),
+        chamber_id=str(data["chamber_id"]),
+        address=str(data["address"]),
+        expected_serial=str(data["expected_serial"]),
+        temperature_min_c=float(data["temperature_min_c"]),
+        temperature_max_c=float(data["temperature_max_c"]),
+        person_present_acknowledged=data["person_present_acknowledged"] is True,
+        lab_mode=data.get("lab_mode", False) is True,
+        operational_mode=data.get("operational_mode", False) is True,
+        h02_permit_file=str(data.get("h02_permit_file", "")),
+        h02_trusted_key=str(data.get("h02_trusted_key", "")),
+        h02_witness=str(data.get("h02_witness", "")),
+        gui_commit=str(data.get("gui_commit", "")),
+        driver_commit=str(data.get("driver_commit", "")),
+        saved_by=str(data.get("saved_by", "")),
+        saved_at_utc=str(data.get("saved_at_utc", "")),
+        label=str(data.get("label", "")),
+    )
+
+
 def settings_path() -> Path:
     return security_directory() / "chamber_settings.json"
 
@@ -181,24 +231,7 @@ def load_settings(path: Path | None = None) -> ChamberSettings | None:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("not an object")
-        settings = ChamberSettings(
-            chamber_type=str(data["chamber_type"]),
-            chamber_id=str(data["chamber_id"]),
-            address=str(data["address"]),
-            expected_serial=str(data["expected_serial"]),
-            temperature_min_c=float(data["temperature_min_c"]),
-            temperature_max_c=float(data["temperature_max_c"]),
-            person_present_acknowledged=data["person_present_acknowledged"] is True,
-            lab_mode=data.get("lab_mode", False) is True,
-            operational_mode=data.get("operational_mode", False) is True,
-            h02_permit_file=str(data.get("h02_permit_file", "")),
-            h02_trusted_key=str(data.get("h02_trusted_key", "")),
-            h02_witness=str(data.get("h02_witness", "")),
-            gui_commit=str(data.get("gui_commit", "")),
-            driver_commit=str(data.get("driver_commit", "")),
-            saved_by=str(data.get("saved_by", "")),
-            saved_at_utc=str(data.get("saved_at_utc", "")),
-        )
+        settings = settings_from_dict(data)
     except ChamberSafetyError:
         raise
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -238,13 +271,13 @@ def save_settings(security, session: str | None, csrf: str | None,
         "saved_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     })
     _write_settings(stamped, path or settings_path())
-    detail = ("simulator" if stamped.chamber_type == "simulator" else
+    detail = (f"{stamped.chamber_type} {stamped.chamber_id}" if stamped.is_simulated else
               f"{stamped.chamber_type} {stamped.chamber_id} {stamped.address} "
               f"serial {stamped.expected_serial} "
               f"{stamped.temperature_min_c}..{stamped.temperature_max_c} C "
               f"mode={'operational' if stamped.operational_mode else 'isolated-lab' if stamped.lab_mode else 'supervised-h02-or-manual'}")
     security.audit(admin, "chamber.settings.save", "SUCCESS",
-                   chamber_id=None if stamped.chamber_type == "simulator"
+                   chamber_id=None if stamped.is_simulated
                    else stamped.chamber_id, detail=detail)
     return stamped
 

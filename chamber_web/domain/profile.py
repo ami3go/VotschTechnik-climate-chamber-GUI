@@ -26,7 +26,8 @@ MAX_STEPS = 200
 OUTPUT_DIRECTIVES = frozenset({"UNCHANGED", "ON", "OFF"})
 MAX_DIGITAL_OUTPUT = 64
 
-# Persisted in canonical ZIP provenance. Research candidates are never executable.
+# Persisted in canonical ZIP provenance. Library templates carrying this marker are never
+# executable; ProfileEditorService.adopt_library_draft makes an operator-named copy without it.
 UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX = "AUTOMOTIVE_RESEARCH_TEMPLATE_UNAPPROVED:"
 
 

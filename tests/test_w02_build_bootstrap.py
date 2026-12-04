@@ -101,6 +101,25 @@ class BuildBootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(bootstrap.BootstrapError, "not exactly pinned"):
             bootstrap.input_pins(self.requirements)
 
+    def test_same_name_at_two_versions_is_refused(self):
+        # Lock and manifest both list beta==1.0 and beta==2.0; inputs pin
+        # beta==2.0.  A name->version dict used to collapse the pair.
+        extra = b"beta old wheel"
+        digest = hashlib.sha256(extra).hexdigest()
+        filename = "beta-1.0-py3-none-win_amd64.whl"
+        with self.lock.open("a", encoding="utf-8") as lock:
+            lock.write(f"beta==1.0 \\\n    --hash=sha256:{digest}\n")
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "duplicate build lock"):
+            bootstrap.lock_pins(self.lock)
+        payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        payload["artifacts"].append({
+            "name": "beta", "version": "1.0", "filename": filename,
+            "sha256": digest,
+            "url": "https://files.pythonhosted.org/packages/test/" + filename})
+        self.manifest.write_text(json.dumps(payload), encoding="utf-8")
+        with self.assertRaises(bootstrap.BootstrapError):
+            bootstrap.reviewed_artifacts(self.requirements, self.lock, self.manifest)
+
 
 if __name__ == "__main__":
     unittest.main()

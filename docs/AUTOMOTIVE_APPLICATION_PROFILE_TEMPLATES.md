@@ -59,6 +59,25 @@ The remaining **54 methods** are **research-only previews** for now, except the 
 - The persisted `ParsedProfile.migration_warning` starts with `AUTOMOTIVE_RESEARCH_TEMPLATE_UNAPPROVED:`; the same marker is embedded in the first step's notes to survive lossy canonical CSV export/import.
 - **Both** `ProfileExecutionService.start()` and `ProfileRunner.start()` reject profiles carrying either marker, **before releasing manual control or acquiring the controller lease**. This includes simulation, lab and supervised modes.
 - A deliberate, separately reviewed production-profile design/approval workflow is required to execute a standards-based method. **This PR does not implement approval**, and it does not certify a programmed chamber test as compliant with any OEM requirement.
+
+### Using a library template as your own profile (2026-11-29, owner decision)
+
+- **Load into editor** (Profiles → Automotive Temperature Standards Library) opens the template
+  in the Profile Editor with every generated step, the temperature preview and all fields
+  editable. The page pre-fills *editable starting values* (tolerance 2 °C, stabilization 300 s,
+  reach watchdog 7200 s, and a target/dwell/Tmin/Tmax where the source leaves it to the test
+  plan); the service functions still require explicit values, and every value is visible in the
+  grid before saving.
+- The loaded template itself still carries the marker and is still refused by both execution
+  layers. **Save Revision** on a template opens **Save as new profile**, which requires a new
+  name and calls `ProfileEditorService.adopt_library_draft`: the result is a **new** profile
+  (never a revision of the template) whose marker is replaced by plain provenance
+  (`Derived from library <method>; temperature steps only — not a qualified standard test`).
+- That operator-named profile is a regular profile: it runs through exactly the same admission,
+  envelope, lease, STOP and physical gates as any hand-written profile. Saving it is the
+  operator's explicit approval of the steps for their use; it is **not** a claim of standard
+  compliance.
+- **Save as new…** is also available for ordinary profiles (copy under a new name).
 - Generic existing profiles are not affected. Editing/clearing the source marker is not an approval process; operational controls, revision approval and user authorization must be enforced by a future explicit lifecycle feature.
 
 ## Watchdogs and acceptance boundaries
@@ -75,3 +94,54 @@ The NiceGUI application has no new instrument-communication path: all production
 - `python -m ruff check chamber_web tests/test_automotive_profile_templates.py --select E4,E7,E9,F`
 
 The 86-to-60 mapping, duplicate IDs, HTTPS source fields and `execution_approved=false` flags are checked when the catalogue is loaded. Tests verify the six candidate conversions, required/invalid inputs, canonical ZIP/CSV provenance, SQLite non-mutation before manual save and execution denial on the simulated backend. Physical HIL acceptance remains **not performed**.
+
+## Every method loads; open values are parameters (2026-11-29, owner decision)
+
+All 60 library methods can now be loaded into the editor. The owner decided
+that showing every profile is more useful than hiding most of them, and that
+the chamber check — not the library — decides whether a profile may run.
+
+- **ready** (6 single-soak methods) and **partial** (ISO-STEP, LV-K-02, LV-K-03)
+  load as before, except that partial methods now keep *every* extracted
+  setpoint. The ≥85 % coverage figure is shown for information only; it no
+  longer prevents loading (`partial_candidate_draft(..., keep_unsupported=True)`).
+- **parameters** (all other methods): `services/automotive_parametric_profiles.py`
+  describes each method as a recipe — an ordered cycle of temperature levels
+  with a hold time and an optional transition time or gradient, an optional
+  tail run once after the cycles (recovery / observation) and a cycle count.
+  Symbolic values (Tmin, Tmax, TmaxHS, RT, holds, cycles) are operator
+  parameters; values the source states are pre-filled defaults. Methods whose
+  source has no numeric sequence fall back to a generic recipe whose every
+  value is a required parameter.
+  - Transition times become gradients (|ΔT| / minutes); a blank transition
+    means no gradient (chamber's own speed).
+  - Holds above the 30-day step limit are split across steps; cycle counts
+    above 100 repeats are unrolled into copies of the cycle (≤200 steps).
+  - Humidity, thermal-shock transfer, splash/immersion, irradiance and DUT
+    power patterns are NOT represented and are listed in the description.
+- All library templates still carry the research marker and never run. A copy
+  saved under the operator's own name is a regular profile. The Profile Run
+  panel shows, before Run, every step this chamber cannot do (range,
+  gradients, outputs) and keeps Run disabled; the runner's start preflight
+  re-checks the same against live capabilities.
+
+## Generic test-family profiles for the other 64 standards (2026-11-29)
+
+64 of the 86 standards have no public numeric schedule (OEM-controlled or
+grade/component-dependent). `services/automotive_family_profiles.py` reads each
+record's test-family text and offers one **generic** profile per family it
+names: cold soak, heat soak / ageing, temperature cycling, thermal shock
+(single-chamber approximation), damp-heat cycle (temperature part),
+elevated-temperature soak (solar, temperature part), ambient soak for
+power/current cycling, and multi-temperature levels. Vague records get the
+generic set (cold, heat, cycling). 148 profiles in total.
+
+No value is invented: every temperature, hold time and cycle count is an empty
+required parameter to be taken from the controlling document (the only default
+is the structural "one exposure" for soaks). What a family cannot represent
+(humidity, shock transfer, irradiance, DUT power) is stated in the description.
+They behave like the other library templates: marked unapproved, never run,
+and a copy saved under the operator's own name is checked against the chamber.
+
+The explorer filter now matches a node's whole path, so typing a standard or
+folder name shows everything inside it.

@@ -9,10 +9,12 @@ from zipfile import BadZipFile
 
 from chamber_web.domain.chamber import ChamberCapabilities, validate_chamber_id
 from chamber_web.domain.profile import (
+    UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX, is_unapproved_automotive_template,
     MAX_BYTES, MAX_STEPS, ParsedProfile, ProfileStep, export_profile_zip,
     format_digital_outputs, import_profile_zip, output_directive,
     parse_digital_outputs, parse_profile_csv,
 )
+from chamber_web.persistence.profile_folders import ProfileFolder, ProfileFolderStore
 from chamber_web.persistence.profiles import ProfileHeader, ProfileStore
 
 MAX_DURATION_S = Decimal("2592000")  # UI/import guard: 30 days per stage.
@@ -173,10 +175,50 @@ def compatibility_warnings(profile: ParsedProfile,
 class ProfileEditorService:
     """Chamber-scoped, stateless persistence facade shared by browser sessions."""
 
-    def __init__(self, store: ProfileStore, chamber_id: str):
+    def __init__(self, store: ProfileStore, chamber_id: str,
+                 folders: ProfileFolderStore | None = None):
         validate_chamber_id(chamber_id)
         self.store = store
         self.chamber_id = chamber_id
+        self.folder_store = folders
+
+    # ---- library folders (organisation only; never touch profile revisions) ----
+    def _folders(self) -> ProfileFolderStore:
+        if self.folder_store is None:
+            raise ValueError("Profile folders are not available on this server")
+        return self.folder_store
+
+    def all_profiles(self, *, maximum: int = 5000) -> tuple[ProfileHeader, ...]:
+        found: list[ProfileHeader] = []
+        while len(found) < maximum:
+            page = self.profiles(limit=200, offset=len(found))
+            found.extend(page)
+            if len(page) < 200:
+                break
+        return tuple(found[:maximum])
+
+    def folders(self) -> tuple[ProfileFolder, ...]:
+        return () if self.folder_store is None else self.folder_store.folders(self.chamber_id)
+
+    def placements(self) -> dict[str, str]:
+        return {} if self.folder_store is None else self.folder_store.placements(self.chamber_id)
+
+    def create_folder(self, name: object, parent_id: str | None = None) -> ProfileFolder:
+        return self._folders().create_folder(self.chamber_id, name, parent_id)
+
+    def rename_folder(self, folder_id: str, name: object) -> ProfileFolder:
+        return self._folders().rename_folder(self.chamber_id, folder_id, name)
+
+    def move_folder(self, folder_id: str, parent_id: str | None) -> ProfileFolder:
+        return self._folders().move_folder(self.chamber_id, folder_id, parent_id)
+
+    def delete_folder(self, folder_id: str) -> None:
+        self._folders().delete_folder(self.chamber_id, folder_id)
+
+    def move_profile(self, profile_id: str, folder_id: str | None) -> None:
+        self.store.get_revision(self.chamber_id, profile_id)  # must exist for this chamber
+        self._folders().place_profile(self.chamber_id, profile_id, folder_id)
+
 
     @staticmethod
     def new_draft() -> EditorDraft:
@@ -276,11 +318,21 @@ class ProfileEditorService:
     def validate(self, draft: EditorDraft) -> ParsedProfile:
         return validate_editor_profile(draft.profile)
 
-    def save(self, draft: EditorDraft) -> EditorDraft:
+    def save(self, draft: EditorDraft, *, folder_id: str | None = None) -> EditorDraft:
+        """Save a revision; a NEW profile is placed in ``folder_id`` (None = top level)."""
         self._editable(draft)
         profile = self.validate(draft)
         if draft.profile_id is None:
+            if folder_id is not None:
+                self._folders()  # fail before creating anything
+                if folder_id not in {f.folder_id for f in self.folders()}:
+                    raise ValueError("Folder not found")
             header = self.store.create_profile(self.chamber_id, profile)
+            if folder_id is not None:
+                try:
+                    self._folders().place_profile(self.chamber_id, header.profile_id, folder_id)
+                except LookupError:
+                    pass  # folder deleted meanwhile: the saved profile stays at the top level
         else:
             if draft.expected_revision is None:
                 raise ValueError("Missing expected profile revision")
@@ -290,15 +342,90 @@ class ProfileEditorService:
         return EditorDraft(profile, header.profile_id, header.current_revision,
                            header.current_revision)
 
+    @staticmethod
+    def is_library_template(draft: EditorDraft) -> bool:
+        """A draft that still carries the automotive-library research marker."""
+        return is_unapproved_automotive_template(draft.profile)
+
+    def adopt_library_draft(self, draft: EditorDraft, name: object) -> EditorDraft:
+        """Turn a library template into the operator's own, unsaved profile.
+
+        Explicit operator step: the template must be given a new name. The
+        result is a NEW profile (never a revision of the template), with the
+        research marker replaced by plain provenance, so it runs through
+        exactly the same execution checks as a hand-written profile. The
+        library template itself stays non-runnable.
+        """
+        if not self.is_library_template(draft):
+            raise ValueError("Not a library template")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Give the profile a new name")
+        name = name.strip()
+        if name == draft.profile.name.strip() and draft.profile_id is None:
+            raise ValueError("Give the library profile a new name before saving it")
+        source = ""
+        for text in (draft.profile.migration_warning or "",
+                     *(step.notes for step in draft.profile.steps)):
+            if isinstance(text, str) and text.startswith(UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX):
+                source = text[len(UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX):].split()[0]
+                break
+        origin = f"Library {source}" if source else "Library template"
+
+        def plain(text: str) -> str:
+            if isinstance(text, str) and text.startswith(UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX):
+                rest = text[len(UNAPPROVED_AUTOMOTIVE_TEMPLATE_PREFIX):]
+                rest = rest.split(" ", 1)[1].lstrip("· ") if " " in rest else ""
+                return (origin + (" · " + rest if rest else ""))[:4096]
+            return text
+
+        steps = tuple(replace(step, notes=plain(step.notes)) for step in draft.profile.steps)
+        description = draft.profile.description or ""
+        for marker in ("UNAPPROVED automotive research candidate. DO NOT RUN. ",
+                       "UNAPPROVED / PARTIALLY: ", "UNAPPROVED / PARAMETRIC: "):
+            if description.startswith(marker):
+                description = description[len(marker):]
+        description = (f"Based on automotive library template {source or ''}".rstrip()
+                       + " (research extraction, not a qualified standard test). "
+                       + description)[:4096]
+        profile = replace(
+            draft.profile, name=name[:160], steps=steps, description=description,
+            migration_warning=(f"Derived from {'library ' + source if source else 'a library template'}"
+                               "; temperature steps only — "
+                               "not a qualified standard test"))
+        if is_unapproved_automotive_template(profile):
+            raise ValueError("Library marker could not be removed")
+        return EditorDraft(validate_editor_profile(profile), dirty=True)
+
+    def save_as(self, draft: EditorDraft, name: object, *,
+                folder_id: str | None = None) -> EditorDraft:
+        """Save the current content as a NEW profile with its own name.
+
+        Library templates go through :meth:`adopt_library_draft`; any other
+        profile (including a historical revision) is copied unchanged.
+        """
+        if self.is_library_template(draft):
+            return self.save(self.adopt_library_draft(draft, name), folder_id=folder_id)
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Give the profile a new name")
+        profile = replace(draft.profile, name=name.strip()[:160])
+        return self.save(EditorDraft(validate_editor_profile(profile), dirty=True),
+                         folder_id=folder_id)
+
     def duplicate(self, draft: EditorDraft) -> EditorDraft:
         profile = replace(draft.profile, name=(draft.profile.name[:153] + " (Copy)")[:160])
         validate_editor_profile(profile)
         header = self.store.create_profile(self.chamber_id, profile)
+        # The copy sits next to its source.
+        source_folder = (self.placements().get(draft.profile_id)
+                         if draft.profile_id is not None else None)
+        if source_folder is not None:
+            self._folders().place_profile(self.chamber_id, header.profile_id, source_folder)
         return EditorDraft(profile, header.profile_id, header.current_revision,
                            header.current_revision)
 
     def import_file(self, data: bytes, *, filename: str,
-                    legacy_reach_timeout_s: object | None = None) -> EditorDraft:
+                    legacy_reach_timeout_s: object | None = None,
+                    folder_id: str | None = None) -> EditorDraft:
         if not isinstance(data, bytes) or len(data) > 2 * MAX_BYTES:
             raise ValueError("Import exceeds maximum of 2 MB")
         if not isinstance(filename, str) or len(filename) > 255:
@@ -339,6 +466,11 @@ class ProfileEditorService:
                              maximum=MAX_DURATION_S)
                     if extension == ".csv" and legacy_reach_timeout_s is not None else None
                 ))
+            if folder_id is not None:
+                try:
+                    self._folders().place_profile(self.chamber_id, header.profile_id, folder_id)
+                except (ValueError, LookupError):
+                    pass  # folder vanished meanwhile: the import stays at the top level
             return self.open(header.profile_id)
 
     def export(self, draft: EditorDraft, *, format: str) -> tuple[bytes, str, str]:

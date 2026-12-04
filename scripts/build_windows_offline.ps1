@@ -73,6 +73,7 @@ try {
     $buildRequirements = Join-Path $repo "requirements-w02-build.txt"
     $buildLock = Join-Path $repo "requirements-w02-build.lock"
     $buildManifest = Join-Path $repo "w02-build-closure-manifest.json"
+    $freezerLock = Join-Path $work "requirements-w02-freezer.lock"
     $wheelhouse = if ($WheelhouseDir) { $WheelhouseDir } else { Join-Path $work "wheelhouse" }
     $buildWheelhouse = if ($BuildWheelhouseDir) { $BuildWheelhouseDir } else { Join-Path $work "build-wheelhouse" }
     if ($UseReviewedClosure) {
@@ -127,11 +128,28 @@ try {
         Native $py @("-m", "pip", "install", "--disable-pip-version-check",
                      "--no-index", "--find-links", $wheelhouse, "--require-hashes",
                      "-r", $closureLock)
-        # The freezer and every build-only dependency come from the separate
-        # reviewed build closure; this command cannot contact an index.
+        # PyInstaller freezes whatever this interpreter can import, so only
+        # the freezer subset of the reviewed build closure (PyInstaller and its
+        # own dependencies) is installed here. Build-only tooling such as
+        # cryptography/cffi stays in closure-venv and out of the bundle. This
+        # command cannot contact an index.
+        Push-Location $repo
+        try {
+            Native $closurePy @("-m", "scripts.w02_freezer", "lock",
+                                "--build-lock", $buildLock, "--out", $freezerLock)
+        }
+        finally { Pop-Location }
         Native $py @("-m", "pip", "install", "--disable-pip-version-check",
                      "--no-index", "--find-links", $buildWheelhouse,
-                     "--require-hashes", "-r", $buildLock)
+                     "--require-hashes", "-r", $freezerLock)
+        # Fail closed unless the freeze environment is exactly the reviewed
+        # runtime closure plus the freezer subset.
+        Push-Location $repo
+        try {
+            Native $py @("-m", "scripts.w02_freezer", "check-env",
+                         "--runtime-lock", $closureLock, "--freezer-lock", $freezerLock)
+        }
+        finally { Pop-Location }
     }
     else {
         Native $py @("-m", "pip", "install", "--disable-pip-version-check", "-r",
@@ -175,6 +193,14 @@ try {
     if (-not $SimulationOnly) { $freeze += @("--collect-all", "VotschTechnikClimateChamber") }
     $freeze += $serverEntry
     Native $py $freeze
+    if ($UseReviewedClosure) {
+        Push-Location $repo
+        try {
+            Native $py @("-m", "scripts.w02_freezer", "check-bundle",
+                         "--bundle", (Join-Path $work "frozen/ClimateChamberServer"))
+        }
+        finally { Pop-Location }
+    }
     Copy-Item (Join-Path $work "frozen/ClimateChamberServer/*") $server -Recurse -Force
     $serverExe = Join-Path $server "ClimateChamberServer.exe"
     if (-not (Test-Path $serverExe)) { throw "Frozen server executable is missing" }
@@ -191,7 +217,7 @@ try {
         & (Join-Path $repo "scripts/build_windows_launcher.ps1") -Clean -OutputDir $bundle `
             -Configuration $Configuration -Version $Version -Python $Python `
             -Entry $launcherEntry -Variant $variantKey `
-            -BuildWheelhouseDir $buildWheelhouse -BuildLock $buildLock
+            -BuildWheelhouseDir $buildWheelhouse -BuildLock $freezerLock
     }
     else {
         & (Join-Path $repo "scripts/build_windows_launcher.ps1") -Clean -OutputDir $bundle `
