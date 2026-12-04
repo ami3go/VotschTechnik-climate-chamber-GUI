@@ -228,6 +228,70 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(manager.health("device-1").state, "UNKNOWN")
         self.assertTrue(manager.health("device-1").stop_latched)
 
+    def test_poll_served_between_start_and_its_caller_does_not_trip(self):
+        """Regression: a dashboard poll executed on the worker after START was
+        verified, but judged before START's caller committed RUNNING, tripped
+        "Unexpected RUNNING after verified STOP" and failed a good START."""
+        from chamber_web.services import chamber_controller as module
+
+        class StartLogging(CountingBackend):
+            started = False
+
+            def start(self):
+                super().start()
+                self.started = True
+
+        backend = StartLogging("device-1")
+        manager = self.manager(backend)
+        token = manager.claim_operator("device-1", "op")
+        seen = {"polled": False, "snapshot": None}
+
+        class InterleavingFuture(module.Future):
+            def result(self, timeout=None):
+                value = super().result(timeout)
+                # START has been verified on the worker; serve a poll before
+                # the START caller resumes (the race window, made certain).
+                if backend.started and not seen["polled"]:
+                    seen["polled"] = True
+                    seen["snapshot"] = manager.status("device-1")
+                return value
+
+        with patch.object(module, "Future", InterleavingFuture):
+            manager.start("device-1", operator_token=token)
+        self.assertTrue(seen["polled"])
+        self.assertEqual(seen["snapshot"].operation_state, OperationState.RUNNING)
+        health = manager.health("device-1")
+        self.assertEqual(health.state, "RUNNING")
+        self.assertFalse(health.stop_latched)
+
+    def test_poll_read_before_verified_stop_is_not_judged_after_it(self):
+        """A RUNNING reading taken before a verified STOP must not trip the
+        latch when its caller is resumed after STOP committed VERIFIED_STOPPED."""
+        from chamber_web.services import chamber_controller as module
+
+        backend = CountingBackend("device-1")
+        manager = self.manager(backend)
+        token = manager.claim_operator("device-1", "op")
+        manager.start("device-1", operator_token=token)
+        seen = {"stopped": False}
+
+        class StopBeforePollResumes(module.Future):
+            def result(self, timeout=None):
+                value = super().result(timeout)
+                if (not seen["stopped"] and isinstance(value, ChamberSnapshot)
+                        and value.operation_state is OperationState.RUNNING):
+                    seen["stopped"] = True
+                    manager.stop("device-1")
+                return value
+
+        with patch.object(module, "Future", StopBeforePollResumes):
+            snapshot = manager.status("device-1")
+        self.assertTrue(seen["stopped"])
+        self.assertEqual(snapshot.operation_state, OperationState.RUNNING)
+        health = manager.health("device-1")
+        self.assertEqual(health.state, "VERIFIED_STOPPED")
+        self.assertIsNone(health.reason)
+
     def test_concurrent_stop_cannot_be_cleared_by_delayed_reconcile(self):
         class PausedStatus(CountingBackend):
             def __init__(self, chamber_id):
