@@ -1,0 +1,12 @@
+# Known vulnerabilities in the SHIPPED runtime closure (requirements-w02-runtime.lock)
+# that have been assessed and accepted for now. One advisory ID per line, then a
+# "#" comment with: package/version, why it is not reachable here, and the
+# planned removal. The dependency-audit workflow ignores ONLY these IDs; any
+# other known vulnerability fails CI. Remove a line as soon as the fix ships.
+#
+# opentelemetry-api 1.45.1 (fixed in 1.45.2): quadratic-time traceparent parsing
+# (DoS, CVSS 5.3). Not reachable: FastAPI only calls propagate.extract() when
+# tracing is on, which requires a configured tracer provider; this application
+# configures none and the closure ships no OpenTelemetry SDK. Upgrade with the
+# next reviewed W02 closure update. Assessed 2026-12-05.
+CVE-2026-126360
