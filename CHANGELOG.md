@@ -15,8 +15,13 @@ separately and are never implied by a version number.
 - Signed backup, verification and staged restore of **all** application data
   (security, chamber catalogue, profiles, run journal): `--backup-data`,
   `--verify-data`, `--stage-restore-data` (#140, `docs/DATA_BACKUP.md`).
+- Tag-triggered release build: `v*` tags (matching `chamber_web.__version__`)
+  build and verify the unsigned pre-production Windows bundle (#142).
 
 ### Fixed
+- A frozen pre-production bundle outside a git checkout could not find its
+  build-revision stamp, so its self-test failed and H02 permit binding failed
+  closed (#142).
 - `scripts/hil_soak.py` can run soaks longer than 30 min: sessions are kept
   alive and renewed, the final direct STOP is retried until a fresh STOPPED
   readback, a device with a different serial is never commanded, and an

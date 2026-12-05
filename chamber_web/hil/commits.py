@@ -18,7 +18,9 @@ from pathlib import Path
 DRIVER_NAME = "VotschTechnikClimateChamber"
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _ROOT = Path(__file__).resolve().parents[2]
-_STAMP = Path(__file__).with_name("build-revision.json")
+# Written by scripts/build_revision.py at the package root (chamber_web/),
+# which is where PyInstaller --collect-data places it in a frozen bundle.
+_STAMP = Path(__file__).resolve().parents[1] / "build-revision.json"
 MAX_STAMP_BYTES = 4096
 
 
