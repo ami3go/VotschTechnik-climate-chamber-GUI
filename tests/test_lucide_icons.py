@@ -85,3 +85,53 @@ def test_profile_tree_nodes_use_local_lucide_urls() -> None:
     automotive = automotive_nodes([], {}, [])
     assert library["icon"] == lucide_icon("folder_special")
     assert automotive["icon"] == lucide_icon("science")
+
+
+
+def test_every_profile_tree_node_type_uses_local_lucide_assets() -> None:
+    from types import SimpleNamespace
+
+    from chamber_web.pages.profile_tree import automotive_nodes, library_nodes
+
+    folder = SimpleNamespace(folder_id="folder-1", parent_id=None, name="Folder")
+    profile = SimpleNamespace(profile_id="profile-1", name="Profile", current_revision=2)
+    library = library_nodes([folder], [profile], {"profile-1": "folder-1"})
+
+    method = SimpleNamespace(id="method-1", can_make_draft=True, method="Temperature cycling")
+    standard = SimpleNamespace(
+        id="standard-1", category="Environmental", method_ids=("method-1",),
+        standard="IEC 60068",
+    )
+    automotive = automotive_nodes([standard], {"method-1": method}, set())
+
+    def collect(node: dict) -> list[str]:
+        values = [node["icon"]]
+        for child in node.get("children", ()):
+            values.extend(collect(child))
+        return values
+
+    icons = collect(library) + collect(automotive)
+    assert len(icons) == 7
+    assert all(value.startswith("img:/_lucide/") for value in icons)
+
+
+def test_decorative_tree_and_standalone_icons_are_hidden_from_accessibility_tree() -> None:
+    root = Path(__file__).resolve().parents[1]
+    profiles = (root / "chamber_web/pages/profiles.py").read_text(encoding="utf-8")
+    for relative in (
+        "chamber_web/main.py",
+        "chamber_web/ui_pages.py",
+        "chamber_web/pages/chambers.py",
+        "chamber_web/pages/dashboard_profiles.py",
+        "chamber_web/pages/plugins.py",
+        "chamber_web/pages/profiles.py",
+    ):
+        source = (root / relative).read_text(encoding="utf-8")
+        assert "aria-hidden=\"true\"" in source or "aria-hidden='true'" in source, relative
+    assert "aria-label=\"{tip}\"" in profiles
+    assert "button.tooltip(tip)" in profiles
+    dashboard = (root / "chamber_web/pages/dashboard_profiles.py").read_text(encoding="utf-8")
+    navigation = (root / "chamber_web/ui_pages.py").read_text(encoding="utf-8")
+    assert 'aria-label="Reload saved profiles"' in dashboard
+    assert 'aria-label="{title}"' in navigation
+    assert "aria-hidden=\"true\"" in profiles

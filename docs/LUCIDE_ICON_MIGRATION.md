@@ -14,7 +14,7 @@ are unchanged.
 - Vendored assets: `chamber_web/assets/lucide/*.svg`
 - License: `chamber_web/assets/lucide/LICENSE` (ISC)
 
-Only the icons required by the current GUI are vendored. SVG files retain
+The pinned subset contains 61 SVG files, covering all currently rendered GUI icons. SVG files retain
 Lucide's `currentColor` stroke and 24×24 viewBox. No runtime npm, CDN,
 Google Fonts, Material Icons font or network dependency is used.
 
@@ -127,6 +127,32 @@ The migrated runtime surfaces are:
 - `chamber_web/pages/plugins.py`: plugin/library and status indicators.
 - `chamber_web/pages/profiles.py` and `profile_tree.py`: editor actions,
   folder operations, tree node types and status.
+
+## Audited call-site inventory
+
+The source inventory was audited against the GUI modules on 2026-12-05.
+Counts below are source occurrences before conversion: standalone `ui.icon`
+calls, `icon=` properties, calls/declaration of the profile toolbar's
+`icon_button` helper, profile-tree node icon data, and the tree's `q-icon`
+template. This is a reproducible source inventory, not a count of rendered
+runtime instances.
+
+| Runtime surface | `ui.icon` | `icon=` | `icon_button` | Tree node keys | `q-icon` template | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| `chamber_web/ui_pages.py` | 2 | 5 | 0 | 0 | 0 | 7 |
+| `chamber_web/main.py` | 3 | 16 | 0 | 0 | 0 | 19 |
+| `chamber_web/pages/chambers.py` | 2 | 12 | 0 | 0 | 0 | 14 |
+| `chamber_web/pages/chamber_config.py` | 0 | 1 | 0 | 0 | 0 | 1 |
+| `chamber_web/pages/dashboard_profiles.py` | 1 | 5 | 0 | 0 | 0 | 6 |
+| `chamber_web/pages/plugins.py` | 2 | 1 | 0 | 0 | 0 | 3 |
+| `chamber_web/pages/profiles.py` | 1 | 26 | 6 | 0 | 1 | 34 |
+| `chamber_web/pages/profile_tree.py` | 0 | 0 | 0 | 7 | 0 | 7 |
+| **Total** | **11** | **66** | **6** | **7** | **1** | **91** |
+
+The CSS contains two `.q-icon` selectors for sizing/alignment; these remain
+because Quasar QIcon is still the host component for local SVG images. The
+source-audit regression test ensures runtime icon calls continue to use the
+central registry rather than introducing new direct Material icon props.
 
 ## Accessibility and visual behavior
 
