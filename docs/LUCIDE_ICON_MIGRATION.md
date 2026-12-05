@@ -1,133 +1,161 @@
 # Lucide icon migration
 
-## Goal
+## Status
 
-Replace functional Material/Quasar icon usage in the NiceGUI application with
-Lucide icons. Lucide is the GUI's single default icon family after this work.
-This is a presentation-only migration: chamber-driver communication, control
-semantics, authorization, safety interlocks, and profile execution must not change.
+The NiceGUI runtime uses locally bundled Lucide SVGs for functional icons.
+This is a GUI-only presentation change. Chamber-driver communication, control
+semantics, authorization, safety interlocks, profile execution and persistence
+are unchanged.
 
-## Repository inventory
+## Pinned source and license
 
-The current web UI uses Quasar/Material icon names in these locations:
+- Lucide release: **1.88.0**
+- Upstream: https://github.com/lucide-icons/lucide/tree/1.88.0
+- Vendored assets: `chamber_web/assets/lucide/*.svg`
+- License: `chamber_web/assets/lucide/LICENSE` (ISC)
 
-| File | Current use | Migration scope |
-|---|---|---|
-| `chamber_web/ui_pages.py` | Sidebar navigation, empty/error states, search/filter/download actions | All |
-| `chamber_web/main.py` | Panel headings, dashboard/manual-control actions, identity and admin actions | All |
-| `chamber_web/pages/chambers.py` | Chamber status, add/remove/reconnect, discovery and group-run actions | All |
-| `chamber_web/pages/chamber_config.py` | Chamber configuration navigation | All |
-| `chamber_web/pages/dashboard_profiles.py` | Profile status and run controls | All |
-| `chamber_web/pages/plugins.py` | Plugin/library status and update actions | All |
-| `chamber_web/pages/profiles.py` | Profile editor actions, toolbar, tree and status nodes | All |
-| `chamber_web/assets/style.css` | Quasar `.q-icon` styling and responsive icon sizing | Replace icon-specific selectors as needed |
+Only the icons required by the current GUI are vendored. SVG files retain
+Lucide's `currentColor` stroke and 24×24 viewBox. No runtime npm, CDN,
+Google Fonts, Material Icons font or network dependency is used.
 
-The profile tree currently renders its node icon with a Quasar `q-icon` in
-`_TREE_HEADER`; this template must be included, not overlooked.
+## Rendering architecture
 
-## Proposed Lucide mapping
+`chamber_web/icons.py` is the single icon registry and compatibility layer.
 
-Use the closest semantic Lucide icon, not a literal visual approximation.
+- `lucide_icon(name)` validates a legacy semantic key or a pinned Lucide
+  filename against an explicit allowlist and returns a Quasar `img:` source
+  under `/_lucide/`.
+- `register_lucide_assets(app)` mounts the vendored directory through
+  NiceGUI's `app.add_static_files` exactly once.
+- `ui.icon`, `ui.button` and `ui.dropdown_button` receive validated local
+  image sources. This preserves existing NiceGUI/Quasar button behavior and
+  styling while replacing the glyph renderer.
+- The profile tree continues to use its existing `q-icon` slot, but its node
+  data now contains validated local Lucide image sources. Node icon values are
+  produced by the same registry, not interpolated from browser-supplied data.
+- Quasar's `.q-icon` wrapper remains intentionally used for layout and sizing;
+  it no longer relies on Material font glyphs.
 
-| Existing icon concept | Lucide name |
+The Windows freezer already collects package data for `chamber_web`. The
+offline bundle manifest now additionally requires the Lucide ISC license and
+a representative SVG asset, so missing static data fails packaging validation.
+
+## Legacy identifier mapping
+
+All prior functional icon identifiers are translated centrally. The following
+table records the compatibility mapping; repeated legacy names intentionally
+share one Lucide asset.
+
+| Legacy identifier | Lucide SVG |
 |---|---|
-| dashboard | `layout-dashboard` |
-| chambers / manufacturing | `factory` |
-| profiles / description | `file-text` |
-| history | `history` |
-| logs / list | `list` |
-| settings | `settings` |
-| plugins / extension | `puzzle` |
-| admin / security | `shield-check` |
-| search | `search` |
-| download / export | `download` |
-| filter | `filter` |
-| refresh / reconnect | `refresh-cw` |
-| add / create | `plus` |
-| delete / remove | `trash-2` |
-| save | `save` |
-| edit / rename | `pencil` |
-| duplicate / copy | `copy` |
-| upload / import | `upload` |
-| visibility / view | `eye` |
-| restore | `rotate-ccw` |
-| play / start | `play` |
-| pause | `pause` |
-| stop | `square` |
-| resume | `play-circle` |
-| cancel | `x-circle` |
-| lock / unlock | `lock` / `lock-open` |
-| user / add user | `user` / `user-plus` |
-| password reset | `key-round` |
-| network / LAN | `network` |
-| Wi-Fi / discovery | `wifi` / `radar` |
-| offline / unavailable | `wifi-off` |
-| warning / help | `alert-triangle` / `help-circle` |
-| inbox / empty state | `inbox` |
-| cloud unavailable | `cloud-off` |
-| library / documentation | `book-open` |
-| temperature | `thermometer` |
-| science / laboratory | `flask-conical` |
-| forward / next | `arrow-right` |
-| move up / down | `arrow-up` / `arrow-down` |
-| verified / safety | `badge-check` / `shield-check` |
+| `account_tree`, `folder_special` | `folder-tree.svg` |
+| `add` | `plus.svg` |
+| `admin_panel_settings`, `health_and_safety`, `security` | `shield-check.svg` |
+| `arrow_downward` | `arrow-down.svg` |
+| `arrow_forward` | `arrow-right.svg` |
+| `arrow_upward` | `arrow-up.svg` |
+| `block` | `ban.svg` |
+| `cancel` | `circle-x.svg` |
+| `check_circle` | `circle-check.svg` |
+| `cloud_off` | `cloud-off.svg` |
+| `content_copy` | `copy.svg` |
+| `create_new_folder` | `folder-plus.svg` |
+| `dashboard` | `layout-dashboard.svg` |
+| `delete`, `delete_outline`, `delete_sweep` | `trash.svg` |
+| `description` | `file-text.svg` |
+| `drive_file_move` | `folder-input.svg` |
+| `drive_file_rename_outline`, `edit_note` | `file-pen.svg` |
+| `error` | `circle-exclamation-point.svg` |
+| `extension` | `puzzle.svg` |
+| `fact_check` | `clipboard-check.svg` |
+| `filter_list` | `funnel.svg` |
+| `folder` | `folder.svg` |
+| `folder_delete` | `folder-x.svg` |
+| `group_add`, `person_add` | `user-plus.svg` |
+| `help` | `circle-question-mark.svg` |
+| `history` | `clock-arrow-up.svg` |
+| `inbox` | `inbox.svg` |
+| `lan` | `network.svg` |
+| `list_alt` | `list.svg` |
+| `lock`, `lock_open` | `lock.svg`, `lock-open.svg` |
+| `lock_reset` | `key-round.svg` |
+| `logout` | `log-out.svg` |
+| `manage_accounts`, `person` | `user-round.svg` |
+| `menu_book` | `book-open.svg` |
+| `open_in_new` | `external-link.svg` |
+| `pause` | `pause.svg` |
+| `pin` | `pin.svg` |
+| `play_arrow`, `play_circle`, `play_circle_outline` | `play.svg`, `circle-play.svg` |
+| `portable_wifi_off` | `wifi-off.svg` |
+| `power_settings_new` | `power.svg` |
+| `precision_manufacturing` | `factory.svg` |
+| `refresh`, `update` | `refresh-cw.svg` |
+| `restore` | `rotate-ccw.svg` |
+| `save` | `save.svg` |
+| `science` | `flask-conical.svg` |
+| `search` | `search.svg` |
+| `settings` | `settings.svg` |
+| `show_chart` | `chart-line.svg` |
+| `stop` | `square.svg` |
+| `storage` | `database.svg` |
+| `swap_horiz` | `arrow-left-right.svg` |
+| `thermostat` | `thermometer.svg` |
+| `travel_explore` | `compass.svg` |
+| `undo` | `undo-2.svg` |
+| `upload`, `download` | `upload.svg`, `download.svg` |
+| `verified_user` | `badge-check.svg` |
+| `visibility` | `eye.svg` |
+| `wifi_find` | `radar.svg` |
 
-The final implementation must validate every icon name against the installed
-Lucide release. Where the table's name is unavailable in the pinned release,
-choose an existing semantically equivalent Lucide icon and update this table.
+Lucide 1.88.0 does not contain a `history`, `x-circle`, or `trash-2`
+filename. The migration uses the current release's `clock-arrow-up`,
+`circle-x`, and `trash` filenames instead. Every registry target is checked
+against the vendored asset directory.
 
-## Implementation requirements
+## GUI coverage
 
-1. Add one central GUI-only icon renderer/registry. Page modules must not embed
-   Lucide SVG markup or load icons from ad-hoc CDNs.
-2. Vendor or bundle the required Lucide SVG assets locally. The web UI must work
-   without internet access and in the offline Windows packaging workflow.
-3. Preserve accessible names: icon-only buttons need an accessible label/title;
-   decorative icons must be hidden from assistive technology.
-4. Preserve current icon sizing, alignment, status colors and responsive layout
-   unless a visual regression demonstrates an improvement.
-5. Migrate every functional icon, including icons passed to `ui.button`,
-   `ui.icon`, profile-tree node templates and any CSS selectors targeting
-   Quasar icon elements.
-6. Keep vendor logos and domain-specific technical drawings as documented
-   exceptions; do not convert text glyphs that are data or measurement symbols.
-7. Add a repository rule: new functional GUI icons use the central Lucide
-   renderer. Exceptions require a short comment explaining why Lucide is not
-   suitable.
-8. Do not add any dependency or import to the Python chamber driver repository.
-9. Include the Lucide ISC license and required copyright notice for vendored
-   assets in the GUI distribution.
+The migrated runtime surfaces are:
 
-## Acceptance criteria
+- `chamber_web/ui_pages.py`: navigation, read-only views, empty states,
+  search, filtering and evidence download.
+- `chamber_web/main.py`: dashboard, manual-control headings/actions, LAN and
+  administrator controls.
+- `chamber_web/pages/chambers.py`: chamber tiles, offline state, discovery,
+  reconnect and group-run actions.
+- `chamber_web/pages/chamber_config.py`: chamber settings navigation.
+- `chamber_web/pages/dashboard_profiles.py`: profile run controls and status.
+- `chamber_web/pages/plugins.py`: plugin/library and status indicators.
+- `chamber_web/pages/profiles.py` and `profile_tree.py`: editor actions,
+  folder operations, tree node types and status.
 
-- [ ] All functional icons in the inventory are Lucide.
-- [ ] No remaining Material/Quasar icon names are used by application pages.
-- [ ] No runtime CDN/network access is required to render icons.
-- [ ] Profile tree icons render correctly for folders, profiles, valid, warning,
-      parameterized and generic nodes.
-- [ ] Icon-only actions retain accessible labels and tooltips.
-- [ ] Desktop and narrow/mobile layouts have no clipping or alignment regressions.
-- [ ] Login, dashboard, chambers, profile editor, plugins, history, logs, settings
-      and admin pages pass their UI tests.
-- [ ] Existing control actions and authorization tests remain unchanged and pass.
-- [ ] Offline Windows build includes the icon assets and license.
-- [ ] Driver repository and driver API remain untouched.
+## Accessibility and visual behavior
 
-## Verification and long-task watchdog
+- Standalone decorative `ui.icon` elements and the profile-tree icon are
+  marked `aria-hidden="true"`.
+- Icon-only navigation, profile-tree toolbar and reload actions retain their
+  existing accessible labels and tooltips.
+- Text-bearing buttons retain their visible text as their accessible name.
+- SVGs use `currentColor`, preserving Quasar state colors and the existing
+  Visteon palette.
+- Existing `.q-icon` sizing rules remain because QIcon is still the host
+  component; image sizing is normalized for the local SVG assets.
 
-Run focused UI tests first, then the complete test suite and the offline Windows
-packaging checks. CI jobs that execute the full suite or packaging must declare
-an explicit `timeout-minutes`; long-running local verification must run under a
-watchdog that records the command, start time, last output, exit code and timeout
-result. A timeout is a failed/incomplete verification, never a pass.
+## Automated verification
 
-Suggested sequence:
+`tests/test_lucide_icons.py` checks:
 
-1. Inventory/asset validation and icon-registry unit tests.
-2. Profile-tree and page-level NiceGUI tests.
-3. Full Python test suite.
-4. Offline Windows packaging and artifact-content inspection.
-5. Final source scan for legacy icon identifiers and remote icon URLs.
+1. Exact version pin and one-to-one equality between the allowlist and shipped
+   SVG filenames.
+2. XML validity, viewBox and currentColor on every asset.
+3. Every legacy alias resolves to a vendored file.
+4. Unknown names fail closed.
+5. Static route registration is idempotent.
+6. All UI icon calls use the central renderer.
+7. Profile-tree root icons resolve to local Lucide URLs.
 
-Do not run physical chamber HIL for this visual-only change. No physical hardware
-authorization is required or implied.
+The NiceGUI CI workflow runs this test and has a 25-minute job-level watchdog.
+The Windows offline bundle manifest also checks for the vendor license and
+SVG assets. A timeout is a failed/incomplete verification, never a pass.
+
+No physical chamber HIL is appropriate for this presentation-only migration.
+The Python driver repository and driver API are intentionally untouched.

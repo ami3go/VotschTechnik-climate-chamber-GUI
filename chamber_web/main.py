@@ -19,6 +19,10 @@ configure_nicegui_storage()
 
 from nicegui import app, ui  # noqa: E402
 
+from .icons import lucide_icon, register_lucide_assets
+
+register_lucide_assets(app)
+
 from .domain.chamber import ChamberSafetyError
 from .hil.lab_mode import LabMode
 from .hil.supervised_profile import SupervisedProfileRuntime
@@ -296,7 +300,7 @@ def _columns(columns: list[tuple[str, str]]) -> list[dict]:
 
 def _panel_title(icon: str, title: str) -> None:
     with ui.row().classes("items-center gap-2"):
-        ui.icon(icon, color="blue-grey-10").classes("text-2xl")
+        ui.icon(lucide_icon(icon), color="blue-grey-10").props('aria-hidden="true"').classes("text-2xl")
         ui.label(title).classes("panel-heading")
 
 
@@ -439,7 +443,7 @@ def dashboard() -> None:
                             f"Backend: {_rt.config.backend_id} · {service.chamber_id}"
                         ).classes("text-xs text-grey-4")
                         clock_label = ui.label("").classes("text-xs text-grey-4")
-                    ui.button("Sign out", icon="logout", on_click=logout).props("flat dense")
+                    ui.button("Sign out", icon=lucide_icon("logout"), on_click=logout).props("flat dense")
 
             with ui.column().classes("dashboard gap-0").props('id="dashboard-content"'):
                 ui.label(
@@ -455,19 +459,19 @@ def dashboard() -> None:
                             _panel_title("power_settings_new", "Chamber Control")
                             with ui.row().classes("gap-1"):
                                 start_button = ui.button(
-                                    "Start", icon="play_arrow",
+                                    "Start", icon=lucide_icon("play_arrow"),
                                     on_click=lambda: execute_manual("start")).props(
                                         "color=blue no-caps").disable().classes("toolbar-button")
                                 stop_button = ui.button(
-                                    "Stop", icon="stop",
+                                    "Stop", icon=lucide_icon("stop"),
                                     on_click=lambda: execute_manual("stop")).props(
                                         "color=deep-orange no-caps").disable().classes("toolbar-button")
                         # Identity strip: configured device on one line, then a
                         # status chip separating configuration from verified readback.
                         with ui.column().classes("cc-identity gap-0"):
                             with ui.row().classes("items-center gap-2 no-wrap w-full"):
-                                ui.icon("science" if _rt.hil is None
-                                        else "precision_manufacturing").classes("cc-icon")
+                                ui.icon(lucide_icon("science" if _rt.hil is None
+                                        else "precision_manufacturing")).props('aria-hidden="true"').classes("cc-icon")
                                 chamber_name_label = ui.label(
                                     f"Simulator · {service.chamber_id}" if _rt.hil is None
                                     else f"Vötsch chamber · {service.chamber_id}"
@@ -492,7 +496,7 @@ def dashboard() -> None:
                             with ui.column().classes("gap-0"):
                                 ui.label("Measured").classes("metric-caption")
                                 current_label = ui.label("—").classes("metric-value")
-                            ui.icon("arrow_forward").classes("cc-arrow")
+                            ui.icon(lucide_icon("arrow_forward")).props('aria-hidden="true"').classes("cc-arrow")
                             with ui.column().classes("gap-0"):
                                 ui.label("Setpoint").classes("metric-caption")
                                 manual_target_label = ui.label("—").classes(
@@ -510,7 +514,7 @@ def dashboard() -> None:
                                     "Target °C", value=23.0, step=0.5).props(
                                         "outlined dense").classes("control-field")
                                 set_button = ui.button(
-                                    "Set Target", icon="thermostat",
+                                    "Set Target", icon=lucide_icon("thermostat"),
                                     on_click=lambda: execute_manual("set_temperature")).props(
                                         "unelevated color=primary no-caps").disable().classes(
                                             "control-button")
@@ -601,7 +605,7 @@ def dashboard() -> None:
                             for title, icon in (("Open Profiles", "description"),
                                                 ("Import CSV", "upload"),
                                                 ("Export CSV", "download")):
-                                ui.button(title, icon=icon,
+                                ui.button(title, icon=lucide_icon(icon),
                                           on_click=lambda: ui.navigate.to("/profiles")).props(
                                               "outline no-caps")
 
@@ -735,7 +739,7 @@ def _render_lan_switch_panel() -> None:
             ui.notify("Physical chambers over LAN " +
                       ("allowed" if registry.lan_allowed else "refused"), color="positive")
 
-        save_button = ui.button("Save LAN setting", icon="save", on_click=save).props(
+        save_button = ui.button("Save LAN setting", icon=lucide_icon("save"), on_click=save).props(
             "outline no-caps")
         if registry.lan_locked:
             save_button.disable()
@@ -962,7 +966,7 @@ def admin_page() -> None:
                     ui.label(
                         f"{_rt.mode.upper() if _rt else 'OFFLINE'} · Chamber administration · Signed in: {actor.username} "
                         f"({actor.role.value})").classes("top-subtitle")
-                ui.button("Sign out", icon="logout", on_click=logout).props("flat dense")
+                ui.button("Sign out", icon=lucide_icon("logout"), on_click=logout).props("flat dense")
 
             with ui.column().classes("dashboard gap-3"):
                 ui.label(
@@ -981,21 +985,21 @@ def admin_page() -> None:
                         "text-sm text-grey-8")
                     with ui.row().classes("control-row wrap"):
                         claim_button = ui.button(
-                            "Claim", icon="lock",
+                            "Claim", icon=lucide_icon("lock"),
                             on_click=lambda: execute_lease_action("claim")).props(
                                 "unelevated color=primary no-caps").disable().classes(
                                     "control-button")
                         release_button = ui.button(
-                            "Release", icon="lock_open",
+                            "Release", icon=lucide_icon("lock_open"),
                             on_click=lambda: execute_lease_action("release")).props(
                                 "outline no-caps").disable().classes("control-button")
                     with ui.row().classes("control-row wrap"):
                         handover_button = ui.button(
-                            "Admin takeover", icon="swap_horiz",
+                            "Admin takeover", icon=lucide_icon("swap_horiz"),
                             on_click=lambda: takeover_dialog.open()).props(
                                 "outline no-caps").disable().classes("control-button")
                         reconcile_button = ui.button(
-                            "Admin reconcile STOP", icon="verified_user",
+                            "Admin reconcile STOP", icon=lucide_icon("verified_user"),
                             on_click=lambda: reconcile_dialog.open()).props(
                                 "outline no-caps").disable().classes("control-button")
                     outcome_label = ui.label("IDLE — lease is released by default").classes(
@@ -1070,7 +1074,7 @@ def admin_page() -> None:
                         repeat_password = ui.input(
                             "Repeat new administrator password", password=True).props(
                                 "autocomplete=new-password").classes("w-full")
-                        ui.button("Change password", icon="lock_reset",
+                        ui.button("Change password", icon=lucide_icon("lock_reset"),
                                   on_click=update_admin_password).props(
                                       "outline no-caps")
                         new_username = ui.input(
@@ -1080,7 +1084,7 @@ def admin_page() -> None:
                             "Current password to rename administrator",
                             password=True).props(
                                 "autocomplete=current-password").classes("w-full")
-                        ui.button("Change username", icon="person",
+                        ui.button("Change username", icon=lucide_icon("person"),
                                   on_click=update_admin_username).props(
                                       "outline no-caps")
                         ui.label(
@@ -1125,7 +1129,7 @@ def admin_page() -> None:
                             "Repeat new account password", password=True
                         ).props("autocomplete=new-password").classes("w-full")
                         ui.button(
-                            "Create enabled user", icon="person_add",
+                            "Create enabled user", icon=lucide_icon("person_add"),
                             on_click=create_account,
                         ).props("outline no-caps")
                     with ui.column().classes("panel gap-3"):
@@ -1160,9 +1164,9 @@ def admin_page() -> None:
                             password=True).props(
                                 "autocomplete=current-password").classes("w-full")
                         with ui.row().classes("control-row wrap"):
-                            ui.button("Enroll account PIN", icon="pin",
+                            ui.button("Enroll account PIN", icon=lucide_icon("pin"),
                                       on_click=set_user_pin).props("outline no-caps")
-                            ui.button("Apply security profile", icon="verified_user",
+                            ui.button("Apply security profile", icon=lucide_icon("verified_user"),
                                       on_click=lambda: security_confirm.open()).props(
                                           "unelevated no-caps")
                         with ui.dialog() as security_confirm:

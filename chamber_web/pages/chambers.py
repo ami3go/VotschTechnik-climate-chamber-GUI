@@ -12,6 +12,8 @@ from typing import Callable
 
 from nicegui import ui
 
+from chamber_web.icons import lucide_icon
+
 from chamber_web.domain.chamber import ChamberSafetyError
 from chamber_web.hil.chamber_settings import ChamberSettings
 from chamber_web.hil.physical import HARD_MAX_C, HARD_MIN_C, MAX_ENVELOPE_SPAN_C
@@ -210,7 +212,7 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
                 # Refreshed with the tiles: disappears once a Retry succeeds.
                 with ui.row().classes("items-center gap-2 no-wrap w-full").mark(
                         "no-chamber-online"):
-                    ui.icon("portable_wifi_off", color="negative").classes("text-2xl")
+                    ui.icon(lucide_icon("portable_wifi_off"), color="negative").props('aria-hidden="true"').classes("text-2xl")
                     ui.label("NO CHAMBER ONLINE — control is unavailable. "
                              + ("Fix the chamber catalogue file, then restart the server."
                                 if registry.catalogue_error else
@@ -222,7 +224,7 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
                     with ui.card().classes("chamber-tile min-w-72").props(
                             f'aria-label="Chamber {slot.chamber_id}"'):
                         with ui.row().classes("items-center gap-2"):
-                            ui.icon("precision_manufacturing", size="1.6em")
+                            ui.icon(lucide_icon("precision_manufacturing"), size="1.6em").props('aria-hidden="true"')
                             ui.label(slot.label).classes("text-h6")
                             if slot.chamber_id == current:
                                 ui.badge("selected", color="blue")
@@ -237,17 +239,17 @@ def register_chambers_page(*, registry_provider: Callable, selected_id: Callable
                             ui.label(health_reason).classes("text-xs text-orange-9")
                         with ui.row().classes("gap-1"):
                             if slot.online:
-                                ui.button("Open", icon="dashboard",
+                                ui.button("Open", icon=lucide_icon("dashboard"),
                                           on_click=lambda c=slot.chamber_id: open_chamber(c)).props(
                                               "unelevated no-caps dense").mark(
                                                   f"open-{slot.chamber_id}")
                             if is_admin and (health_reason or slot.recoverable):
-                                ui.button("Reconnect", icon="refresh",
+                                ui.button("Reconnect", icon=lucide_icon("refresh"),
                                           on_click=lambda c=slot.chamber_id: reconnect(c)).props(
                                               "outline no-caps dense").mark(
                                                   f"reconnect-{slot.chamber_id}")
                             if is_admin and slot.removable:
-                                ui.button("Remove", icon="delete",
+                                ui.button("Remove", icon=lucide_icon("delete"),
                                           on_click=lambda c=slot.chamber_id: remove(c)).props(
                                               "flat no-caps dense color=negative").mark(
                                                   f"remove-{slot.chamber_id}")
@@ -294,7 +296,7 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
                                        lambda: address)
             with ui.row().classes("w-full items-center gap-2 flex-wrap"):
                 address = ui.input("IP address (private IPv4)").classes("flex-grow min-w-64")
-                verify_button = ui.button("Verify this IP", icon="wifi_find").props(
+                verify_button = ui.button("Verify this IP", icon=lucide_icon("wifi_find")).props(
                     "outline no-caps")
             serial = ui.input("Expected serial number").classes("w-full")
             with ui.row().classes("w-full gap-3"):
@@ -377,7 +379,7 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
                         ui.notify(warning, color="warning", multi_line=True)
             render_tiles.refresh()
 
-        ui.button("Add chamber", icon="add", on_click=add).props("unelevated no-caps")
+        ui.button("Add chamber", icon=lucide_icon("add"), on_click=add).props("unelevated no-caps")
 
 
 def _render_adapters(registry, *, is_admin: bool = False) -> None:
@@ -393,7 +395,7 @@ def _render_adapters(registry, *, is_admin: bool = False) -> None:
             ui.label(f"Unavailable: {missing.name} ({missing.source}) — {missing.error}").classes(
                 "text-sm text-orange-9")
         if is_admin:
-            ui.button("Manage plugins", icon="extension",
+            ui.button("Manage plugins", icon=lucide_icon("extension"),
                       on_click=lambda: ui.navigate.to("/plugins")).props(
                           "outline no-caps dense")
 
@@ -417,9 +419,9 @@ def _render_discovery(discover_chambers, on_select, address_getter):
             subnet = ui.input(
                 "Chamber IP or private subnet (e.g. 192.168.1.10 or 192.168.1.0/24)"
             ).props("outlined dense").classes("min-w-64 flex-grow")
-            scan_button = ui.button("Auto-detect chambers", icon="travel_explore").props(
+            scan_button = ui.button("Auto-detect chambers", icon=lucide_icon("travel_explore")).props(
                 "outline no-caps")
-            local_button = ui.button("Scan local networks", icon="lan").props(
+            local_button = ui.button("Scan local networks", icon=lucide_icon("lan")).props(
                 "outline no-caps")
         status = ui.label("Discovery is manual and read-only.").classes("text-xs text-grey-7")
         results = ui.column().classes("w-full gap-2")
@@ -487,7 +489,7 @@ def _render_discovery(discover_chambers, on_select, address_getter):
                 with ui.row().classes("items-center w-full gap-3 flex-wrap"):
                     ui.label(f"{device.address} · {device.model} · S/N "
                              f"{device.serial_number}").classes("flex-grow")
-                    ui.button("Select", icon="add",
+                    ui.button("Select", icon=lucide_icon("add"),
                               on_click=lambda d=device: select(d)).props("outline no-caps")
 
     def select(device) -> None:
@@ -580,7 +582,7 @@ def _render_group_runs(registry, groups, editor_provider, selected_id, actor, gu
                     secret.value = ""
                 render_groups.refresh()
 
-            ui.button("Start / schedule group", icon="play_arrow", on_click=submit).props(
+            ui.button("Start / schedule group", icon=lucide_icon("play_arrow"), on_click=submit).props(
                 "unelevated no-caps")
 
         async def stop(group_id: str) -> None:
@@ -616,12 +618,12 @@ def _render_group_runs(registry, groups, editor_provider, selected_id, actor, gu
                     if group.error:
                         ui.label(group.error).classes("text-sm text-negative")
                     if may_run and group.status == "RUNNING":
-                        ui.button("Stop group", icon="stop",
+                        ui.button("Stop group", icon=lucide_icon("stop"),
                                   on_click=lambda g=group.group_id: stop(g)).props(
                                       "unelevated no-caps dense color=negative").mark(
                                           f"stop-group-{group.group_id}")
                     if may_run and group.status == "SCHEDULED":
-                        ui.button("Cancel schedule", icon="cancel",
+                        ui.button("Cancel schedule", icon=lucide_icon("cancel"),
                                   on_click=lambda g=group.group_id: cancel(g)).props(
                                       "outline no-caps dense")
         render_groups()

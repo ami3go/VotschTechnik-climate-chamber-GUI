@@ -12,6 +12,8 @@ from typing import Callable
 
 from nicegui import ui
 
+from chamber_web.icons import lucide_icon
+
 from chamber_web.security.auth import Role
 from chamber_web.security.nicegui import current_actor, factory_credential_warning, get_security
 
@@ -57,7 +59,7 @@ def render_chamber_config_panel(discover_chambers: Callable | None = None) -> No
             "changes apply immediately, without a server restart. Network "
             "auto-detect is in the Chambers page's Add form."
         ).classes("text-sm text-blue-9")
-        ui.button("Open Chambers page", icon="precision_manufacturing",
+        ui.button("Open Chambers page", icon=lucide_icon("precision_manufacturing"),
                   on_click=lambda: ui.navigate.to("/chambers")).props("outline no-caps")
         if actor is not None and actor.role is Role.ADMIN:
             warning = factory_credential_warning(*get_security().factory_credentials_active())
