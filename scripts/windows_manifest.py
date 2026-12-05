@@ -60,6 +60,10 @@ def check_assets(entries: dict[str, str]) -> None:
         raise ValueError("No bundled NiceGUI assets")
     if not any(path.endswith("chamber_web/assets/style.css") for path in entries):
         raise ValueError("Demo CSS missing")
+    if not any(path.endswith("chamber_web/assets/lucide/LICENSE") for path in entries):
+        raise ValueError("Lucide ISC license missing from offline bundle")
+    if not any(path.endswith("chamber_web/assets/lucide/factory.svg") for path in entries):
+        raise ValueError("Vendored Lucide SVG assets missing from offline bundle")
 
 
 def write_supply_chain_reports(bundle: Path, *, installed: list[dict[str, str]],

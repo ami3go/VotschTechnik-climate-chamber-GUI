@@ -142,6 +142,8 @@ class ManifestTests(unittest.TestCase):
             "server/ClimateChamberServer.exe",
             "server/_internal/nicegui/assets/runtime.js",
             "server/_internal/chamber_web/assets/style.css",
+            "server/_internal/chamber_web/assets/lucide/LICENSE",
+            "server/_internal/chamber_web/assets/lucide/factory.svg",
         ):
             path = self.bundle / entry
             path.parent.mkdir(parents=True, exist_ok=True)

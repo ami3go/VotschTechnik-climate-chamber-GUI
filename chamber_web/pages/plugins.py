@@ -15,6 +15,8 @@ from dataclasses import dataclass
 
 from nicegui import ui
 
+from chamber_web.icons import lucide_icon
+
 from chamber_web import plugin_support, plugin_updates
 from chamber_web.security.auth import AuthenticationError, AuthorizationError, Role
 from chamber_web.security.guards import Permission
@@ -138,13 +140,13 @@ def _render_row(row: PluginRow) -> None:
     icon, colour = _STATUS_STYLE.get(row.status, ("help", ""))
     with ui.card().classes("w-full").props(f'aria-label="Plugin {row.key}"'):
         with ui.row().classes("items-center gap-2"):
-            ui.icon("menu_book" if row.kind == "library" else "extension", size="1.5em")
+            ui.icon(lucide_icon("menu_book" if row.kind == "library" else "extension"), size="1.5em").props('aria-hidden="true"')
             ui.label(row.label).classes("text-h6")
             ui.badge(row.key, color="grey-7")
             if row.kind:
                 ui.badge(row.kind, color=_KIND_COLOUR.get(row.kind, "grey"))
             with ui.row().classes(f"items-center gap-1 {colour}"):
-                ui.icon(icon)
+                ui.icon(lucide_icon(icon)).props('aria-hidden="true"')
                 ui.label(row.status).classes("text-sm")
         details = [f"Source: {row.source}"]
         if row.package or row.version:
@@ -263,7 +265,7 @@ def register_plugins_page(*, registry_provider: Callable, dashboard_provider: Ca
         with page_frame("/plugins", dashboard_provider(), title="Plugins"):
             with ui.row().classes("w-full items-center justify-between"):
                 ui.label("Plugins").classes("panel-heading")
-                check_button = ui.button("Check for updates", icon="update",
+                check_button = ui.button("Check for updates", icon=lucide_icon("update"),
                                          on_click=check_for_updates).props(
                                              "unelevated no-caps").mark("check-updates")
             ui.label("Chamber drivers and profile libraries are plugins. A plugin that fails "

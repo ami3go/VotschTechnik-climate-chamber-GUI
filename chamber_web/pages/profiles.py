@@ -13,6 +13,8 @@ from pathlib import Path
 
 from nicegui import ui
 
+from chamber_web.icons import lucide_icon
+
 from chamber_web.domain.chamber import ChamberSafetyError
 from chamber_web.persistence.data_paths import folder_database_path, profile_database_path
 from chamber_web.security.auth import AuthenticationError, AuthorizationError, Role
@@ -304,7 +306,7 @@ def profile_preview_points(steps) -> tuple[list[list[float]], float]:
 
 _TREE_HEADER = r'''
 <div class="pf-node" :data-node="props.node.id" :title="props.node.label">
-  <q-icon :name="props.node.icon" size="18px" :class="'pf-node-icon ' + props.node.tone"/>
+  <q-icon :name="props.node.icon" size="18px" aria-hidden="true" :class="'pf-node-icon ' + props.node.tone"/>
   <span class="pf-node-label">{{ props.node.label }}</span>
   <span v-if="props.node.badge" :class="'pf-badge ' + props.node.tone">{{ props.node.badge }}</span>
 </div>
@@ -1255,14 +1257,14 @@ def profiles_page() -> None:
                                        "outlined dense").classes("w-full")
         with ui.row().classes("gap-2 justify-end w-full"):
             ui.button("Cancel", on_click=save_as_dialog.close).props("flat no-caps")
-            ui.button("Save as new profile", icon="save", on_click=save_as).props(
+            ui.button("Save as new profile", icon=lucide_icon("save"), on_click=save_as).props(
                 "unelevated no-caps").mark("save-as-confirm")
     with ui.dialog() as discard_dialog, ui.card().style("max-width:440px"):
         ui.label("Unsaved changes").classes("panel-heading")
         discard_question = ui.label("").classes("text-sm")
         with ui.row().classes("gap-2 justify-end w-full"):
             ui.button("Keep editing", on_click=discard_dialog.close).props("flat no-caps")
-            ui.button("Discard changes", icon="delete_sweep", on_click=confirm_discard).props(
+            ui.button("Discard changes", icon=lucide_icon("delete_sweep"), on_click=confirm_discard).props(
                 "unelevated no-caps color=negative").mark("confirm-discard")
     with ui.dialog() as folder_dialog, ui.card().classes("w-full").style("max-width:460px"):
         folder_dialog_title = ui.label("").classes("panel-heading")
@@ -1294,9 +1296,9 @@ def profiles_page() -> None:
         with ui.row().classes("items-center gap-2 w-full no-wrap"):
             version_input = ui.number("Revision #", min=1, step=1,
                                       value=1).props("outlined dense").style("width:110px")
-            ui.button("View Revision", icon="visibility", on_click=browse_revision).props(
+            ui.button("View Revision", icon=lucide_icon("visibility"), on_click=browse_revision).props(
                 "outline dense no-caps")
-        ui.button("Restore Historical as Draft", icon="restore",
+        ui.button("Restore Historical as Draft", icon=lucide_icon("restore"),
                   on_click=restore).props("flat dense no-caps")
         ui.label("Historical revisions cannot be edited or replaced. Restoring "
                  "creates a new head only after Save and optimistic revision "
@@ -1322,11 +1324,11 @@ def profiles_page() -> None:
 
     def panel_title(icon: str, text: str):
         with ui.row().classes("items-center gap-2 no-wrap"):
-            ui.icon(icon).classes("pf-title-icon")
+            ui.icon(lucide_icon(icon)).props('aria-hidden="true"').classes("pf-title-icon")
             ui.label(text).classes("panel-heading")
 
     def icon_button(icon: str, tip: str, handler):
-        button = ui.button(icon=icon, on_click=handler).props(
+        button = ui.button(icon=lucide_icon(icon), on_click=handler).props(
             f'flat round dense size=sm aria-label="{tip}"').classes("pf-icon-button")
         button.tooltip(tip)
         button.mark(icon)
@@ -1392,7 +1394,7 @@ def profiles_page() -> None:
                     details_title = ui.label("").classes("pf-details-title")
                     details_text = ui.label("").classes("pf-hint")
                     with ui.column().classes("gap-1 w-full") as profile_box:
-                        ui.button("Load into editor", icon="open_in_new",
+                        ui.button("Load into editor", icon=lucide_icon("open_in_new"),
                                   on_click=load_selected).props(
                                       "unelevated no-caps dense").classes("w-full").mark(
                                           "load-selected")
@@ -1411,7 +1413,7 @@ def profiles_page() -> None:
                                     "ISO step Tmax °C (partial assessment)"
                                 ).props("outlined dense")
                                 ui.button(
-                                    "Check partial (≥85%)", icon="fact_check",
+                                    "Check partial (≥85%)", icon=lucide_icon("fact_check"),
                                     on_click=check_partial_coverage,
                                 ).props("outline dense no-caps")
                             recipe_title = ui.label("Method parameters").classes(
@@ -1434,7 +1436,7 @@ def profiles_page() -> None:
                                     "Reach watchdog seconds (required)", min=1
                                 ).props("outlined dense")
                         make_candidate_button = ui.button(
-                            "Load into editor", icon="open_in_new",
+                            "Load into editor", icon=lucide_icon("open_in_new"),
                             on_click=load_selected,
                         ).props("unelevated dense no-caps").classes("w-full").mark(
                             "load-template")
@@ -1456,24 +1458,24 @@ def profiles_page() -> None:
                         panel_title("edit_note", "Profile Editor")
                         breadcrumb = ui.label("").classes("pf-breadcrumb")
                     with ui.row().classes("pf-toolbar items-center w-full"):
-                        new_button = ui.button("New", icon="add", on_click=new_profile).props(
+                        new_button = ui.button("New", icon=lucide_icon("add"), on_click=new_profile).props(
                             "outline no-caps dense")
-                        save_button = ui.button("Save Revision", icon="save",
+                        save_button = ui.button("Save Revision", icon=lucide_icon("save"),
                                                 on_click=save).props("unelevated no-caps dense")
                         save_as_button = ui.button(
-                            "Save as…", icon="drive_file_rename_outline",
+                            "Save as…", icon=lucide_icon("drive_file_rename_outline"),
                             on_click=open_save_as).props("outline no-caps dense")
                         duplicate_button = ui.button(
-                            "Duplicate", icon="content_copy",
+                            "Duplicate", icon=lucide_icon("content_copy"),
                             on_click=duplicate).props("outline no-caps dense")
-                        discard_button = ui.button("Discard", icon="undo",
+                        discard_button = ui.button("Discard", icon=lucide_icon("undo"),
                                                    on_click=discard).props(
                                                        "outline no-caps dense")
                         ui.element("div").classes("pf-toolbar-gap")
-                        import_button = ui.button("Import", icon="upload",
+                        import_button = ui.button("Import", icon=lucide_icon("upload"),
                                                   on_click=import_dialog.open).props(
                                                       "flat no-caps dense")
-                        with ui.dropdown_button("Export", icon="download",
+                        with ui.dropdown_button("Export", icon=lucide_icon("download"),
                                                 auto_close=True).props(
                                                     "flat no-caps dense"):
                             ui.item("Download ZIP (lossless)",
@@ -1488,7 +1490,7 @@ def profiles_page() -> None:
                                      "not byte-identical to machine CSV. ZIP is "
                                      "archival.").classes("pf-hint q-pa-sm").style(
                                          "max-width:280px")
-                        ui.button("History", icon="history",
+                        ui.button("History", icon=lucide_icon("history"),
                                   on_click=history_dialog.open).props("flat no-caps dense")
                     status_label = ui.label("").classes("pf-status")
                     conflict_label = ui.label("").classes("text-sm text-negative")
@@ -1538,15 +1540,15 @@ def profiles_page() -> None:
                         ui.label("Steps").classes("section-title")
                         with ui.row().classes("gap-1 flex-wrap"):
                             mutation_buttons = [
-                                ui.button("Add Step", icon="add",
+                                ui.button("Add Step", icon=lucide_icon("add"),
                                           on_click=lambda: change_step("add")),
-                                ui.button("Duplicate Step", icon="content_copy",
+                                ui.button("Duplicate Step", icon=lucide_icon("content_copy"),
                                           on_click=lambda: change_step("duplicate")),
-                                ui.button("Move Up", icon="arrow_upward",
+                                ui.button("Move Up", icon=lucide_icon("arrow_upward"),
                                           on_click=lambda: change_step("up")),
-                                ui.button("Move Down", icon="arrow_downward",
+                                ui.button("Move Down", icon=lucide_icon("arrow_downward"),
                                           on_click=lambda: change_step("down")),
-                                ui.button("Delete Step", icon="delete_outline",
+                                ui.button("Delete Step", icon=lucide_icon("delete_outline"),
                                           on_click=lambda: change_step("delete")),
                             ]
                             for button in mutation_buttons:
@@ -1574,21 +1576,21 @@ def profiles_page() -> None:
                     with ui.row().classes("panel-head"):
                         panel_title("play_circle_outline", "Profile Run")
                         with ui.row().classes("gap-1"):
-                            run_button = ui.button("Run Loaded Revision", icon="play_arrow",
+                            run_button = ui.button("Run Loaded Revision", icon=lucide_icon("play_arrow"),
                                                    on_click=start_run).props(
                                                        "unelevated no-caps dense")
                             pause_button = ui.button(
-                                "Pause", icon="pause",
+                                "Pause", icon=lucide_icon("pause"),
                                 on_click=lambda: run_action(
                                     "Run paused", threaded(execution.pause)),
                             ).props("outline no-caps dense")
                             resume_button = ui.button(
-                                "Resume", icon="play_circle",
+                                "Resume", icon=lucide_icon("play_circle"),
                                 on_click=lambda: run_action(
                                     "Run resumed", threaded(execution.resume)),
                             ).props("outline no-caps dense")
                             stop_run_button = ui.button(
-                                "Stop Run", icon="stop",
+                                "Stop Run", icon=lucide_icon("stop"),
                                 on_click=lambda: run_action(
                                     "STOP requested", threaded(execution.cancel)),
                             ).props("unelevated no-caps dense color=negative")
@@ -1599,7 +1601,7 @@ def profiles_page() -> None:
                         run_block_label = ui.label("").classes("pf-block")
                     with ui.row().classes("items-center gap-2 flex-wrap"):
                         stop_confirm_button = ui.button(
-                            "Confirm STOP Procedure", icon="health_and_safety",
+                            "Confirm STOP Procedure", icon=lucide_icon("health_and_safety"),
                             on_click=lambda: run_action(
                                 "Physical STOP procedure confirmed",
                                 threaded(execution.confirm_physical_stop_procedure)),

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from chamber_web.icons import lucide_icon
+
 LIB_ROOT = "lib"
 AUTO_ROOT = "auto"
 LIB_LABEL = "Profile Library"
@@ -46,18 +48,18 @@ def library_nodes(folders, profiles, placements: dict[str, str]) -> dict:
                 continue
             sub = build(folder.folder_id, seen | {folder.folder_id})
             nodes.append({"id": folder_node_id(folder.folder_id), "label": folder.name,
-                          "kind": "folder", "icon": "folder", "tone": "folder",
+                          "kind": "folder", "icon": lucide_icon("folder"), "tone": "folder",
                           "badge": str(_count_profiles(sub)) if sub else "",
                           "children": sub})
         for header in sorted(placed.get(parent, ()), key=lambda h: h.name.casefold()):
             nodes.append({"id": profile_node_id(header.profile_id), "label": header.name,
-                          "kind": "profile", "icon": "description", "tone": "profile",
+                          "kind": "profile", "icon": lucide_icon("description"), "tone": "profile",
                           "badge": f"rev {header.current_revision}"})
         return nodes
 
     tree = build(None, frozenset())
     return {"id": LIB_ROOT, "label": LIB_LABEL, "kind": "lib-root",
-            "icon": "folder_special", "tone": "root",
+            "icon": lucide_icon("folder_special"), "tone": "root",
             "badge": str(len(profiles)), "children": tree}
 
 
@@ -98,17 +100,17 @@ def automotive_nodes(standards, methods: dict, partial_ids,
                 leaves.append({"id": method_node_id(record.id, method_id),
                                "label": (method.method if method_id in generic_ids
                                          else f"{method_id} · {method.method}"),
-                               "kind": "method", "icon": "thermostat",
+                               "kind": "method", "icon": lucide_icon("thermostat"),
                                "tone": tone, "badge": badge})
             std_nodes.append({"id": "std:" + record.id, "label": record.standard,
-                              "kind": "standard", "icon": "menu_book", "tone": "folder",
+                              "kind": "standard", "icon": lucide_icon("menu_book"), "tone": "folder",
                               "badge": str(len(leaves)) if leaves else "no methods",
                               "children": leaves})
         cat_nodes.append({"id": f"cat:{index}", "label": category, "kind": "category",
-                          "icon": "folder", "tone": "folder",
+                          "icon": lucide_icon("folder"), "tone": "folder",
                           "badge": str(len(records)), "children": std_nodes})
     return {"id": AUTO_ROOT, "label": AUTO_LABEL, "kind": "auto-root",
-            "icon": "science", "tone": "root", "badge": str(len(standards)),
+            "icon": lucide_icon("science"), "tone": "root", "badge": str(len(standards)),
             "children": cat_nodes}
 
 
