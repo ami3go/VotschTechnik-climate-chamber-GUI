@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -115,6 +116,38 @@ class DataBackupTests(unittest.TestCase):
         # Never over existing data.
         with self.assertRaisesRegex(BackupError, "new empty directory"):
             stage_application_restore(self.security_dir, backup, target)
+
+    def test_backup_while_run_journal_is_being_written(self):
+        journal = self.run_root / "data" / "runs.sqlite3"
+        with closing(sqlite3.connect(journal)) as db:
+            db.execute("CREATE TABLE scratch (n INTEGER)")
+            db.commit()
+        stop = threading.Event()
+        failures: list[BaseException] = []
+
+        def writer():
+            with closing(sqlite3.connect(journal, timeout=10, isolation_level=None)) as db:
+                n = 0
+                while not stop.is_set():
+                    try:
+                        db.execute("INSERT INTO scratch VALUES (?)", (n,))
+                    except BaseException as exc:  # pragma: no cover
+                        failures.append(exc)
+                        return
+                    n += 1
+
+        thread = threading.Thread(target=writer)
+        thread.start()
+        try:
+            backups = [self.backup(f"live-{i}") for i in range(5)]
+        finally:
+            stop.set()
+            thread.join()
+        self.assertEqual(failures, [])
+        for backup in backups:
+            verify_application_backup(self.security_dir, backup)
+            with closing(sqlite3.connect(backup / "runs" / "data" / "runs.sqlite3")) as db:
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
     def test_cli_backup_and_verify(self):
         parser = argparse.ArgumentParser()
