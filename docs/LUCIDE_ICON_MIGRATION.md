@@ -177,9 +177,9 @@ central registry rather than introducing new direct Material icon props.
 4. Unknown names fail closed.
 5. Static route registration is idempotent.
 6. All UI icon calls use the central renderer.
-7. Profile-tree root icons resolve to local Lucide URLs.
+7. All profile-tree node types resolve to local Lucide URLs and decorative icons are hidden from assistive technology.
 
-The NiceGUI CI workflow runs this test and has a 25-minute job-level watchdog.
+The H01 Chromium browser suite also verifies that local SVG images load on the dashboard, chambers, profiles and plugins pages at desktop and mobile viewport sizes. It publishes desktop/mobile dashboard screenshots as a CI artifact. The NiceGUI and Chromium jobs have finite job-level watchdogs (25 and 20 minutes respectively).
 The Windows offline bundle manifest also checks for the vendor license and
 SVG assets. A timeout is a failed/incomplete verification, never a pass.
 
