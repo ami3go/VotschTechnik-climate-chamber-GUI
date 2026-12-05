@@ -143,6 +143,8 @@ def serve(*, port: int | None = None) -> int:
     # The ownership lock is held for the whole server lifetime, so a second
     # instance (or a stale session) can never reach the chamber.
     with _capture_console_log(directory):  # noqa: SIM117 - explicit lifetime
+        from chamber_web import __version__
+        print(f"Climate Chamber {__version__} server starting on port {port}", flush=True)
         with process_lock("server.lock", state_name=STATE_NAMESPACE):
             if port_occupied(port):
                 raise RuntimeError("Server port is already occupied")

@@ -158,6 +158,49 @@ async def test_remove_dialog_survives_the_periodic_tile_refresh(
     assert not registry.has("sim-2")
 
 
+async def test_offline_chamber_is_shown_offline_never_replaced_by_a_simulator(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    """A configured chamber that cannot come online keeps the server up, is shown
+    OFFLINE with its reason, and no simulator is substituted for it."""
+    from chamber_web.composition.chamber_registry import ChamberRegistry
+    from chamber_web.hil.chamber_catalog import save_catalog
+    from chamber_web.hil.chamber_settings import ChamberSettings
+    from chamber_web.security import nicegui as security_ui
+    from chamber_web.security.deployment import DeploymentPolicy
+
+    application, user = await _login_admin(create_user, monkeypatch, tmp_path)
+    save_catalog([ChamberSettings(chamber_type="uninstalled", chamber_id="rig-1")],
+                 tmp_path / "offline" / "chambers.json")
+    offline = ChamberRegistry(
+        security=security_ui._store, deployment_policy=DeploymentPolicy.from_env({}),
+        process_env={}, catalogue=tmp_path / "offline" / "chambers.json",
+        legacy_settings=tmp_path / "offline" / "chamber_settings.json",
+        runtime_options={"lease_directory": tmp_path / "offline" / "leases",
+                         "watchdog_root_provider": lambda: tmp_path / "offline" / "wd"})
+    assert not offline.any_online
+    assert [s.chamber_id for s in offline.slots()] == ["rig-1"]
+    monkeypatch.setattr(application, "_REGISTRY", offline)
+
+    # Dashboard and Profiles send the user to the Chambers page with the reason.
+    for path in ("/", "/profiles"):
+        await user.open(path)
+        await user.should_see(marker="no-chamber-online", retries=30)
+        await user.should_see("NO CHAMBER ONLINE", retries=30)
+    await user.should_see("rig-1", retries=30)
+    await user.should_see("Reconnect", retries=30)
+    await user.should_not_see("demo-chamber")
+    await user.should_see("Chamber OFFLINE — no control", retries=30)
+    await user.should_not_see("Server-side simulation only")
+    # Read-only pages stay available and say OFFLINE in the header.
+    await user.open("/settings")
+    await user.should_see("Chamber offline · rig-1", retries=30)
+    await user.should_see("OFFLINE — chamber 'rig-1'", retries=30)
+    await user.open("/admin")
+    await user.should_see("Lease state: OFFLINE", retries=30)
+    await user.open("/history")
+    await user.should_see("Run History", retries=30)
+
+
 async def test_chambers_page_still_opens_when_no_chamber_is_online(
         create_user: Callable[[], User], monkeypatch, tmp_path):
     application, user = await _login_admin(create_user, monkeypatch, tmp_path)

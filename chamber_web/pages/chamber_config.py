@@ -18,14 +18,21 @@ from chamber_web.security.nicegui import current_actor, factory_credential_warni
 
 def render_chamber_config_panel(discover_chambers: Callable | None = None) -> None:
     """Read-only connection summary for the selected chamber."""
-    from chamber_web.main import active_chamber_authorization, profile_execution_lab
+    from chamber_web.main import (
+        active_chamber_authorization, chamber_online, get_dashboard_service,
+        profile_execution_lab,
+    )
 
     actor = current_actor()
-    hil, source = active_chamber_authorization()
-    lab = profile_execution_lab()
+    online = chamber_online()
+    hil, source = active_chamber_authorization() if online else (None, "")
+    lab = profile_execution_lab() if online else None
     with ui.column().classes("panel gap-2"):
         ui.label("Chamber Connection").classes("panel-heading")
-        if hil is None:
+        if not online:
+            ui.label(get_dashboard_service().view().error or "OFFLINE").classes(
+                "font-bold text-negative")
+        elif hil is None:
             ui.label("Running: Simulator (no hardware)").classes("font-bold")
         elif lab is not None:
             ui.label(
@@ -40,7 +47,8 @@ def render_chamber_config_panel(discover_chambers: Callable | None = None) -> No
                 f"serial {hil.expected_serial} · "
                 f"{hil.temperature_min_c:g}…{hil.temperature_max_c:g} °C").classes(
                     "font-bold text-negative")
-        ui.label(f"Configuration source: {source}").classes("text-xs text-grey-8")
+        if online:
+            ui.label(f"Configuration source: {source}").classes("text-xs text-grey-8")
         if source == "environment":
             ui.label("CHAMBER_HIL_* environment variables configure this chamber; it "
                      "cannot be changed from the browser.").classes("text-xs text-orange-9")
