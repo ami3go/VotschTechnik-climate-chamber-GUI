@@ -10,6 +10,7 @@ from typing import Callable
 
 from nicegui import ui
 
+from chamber_web import __version__
 from chamber_web.security.nicegui import active_tokens, require_authenticated_page
 
 from chamber_web.services.web_read_models import (
@@ -95,7 +96,7 @@ def render_navigation(active: str, *, context: NavigationContext | None = None) 
             f'flat no-caps align=left aria-label="{title}" title="{title}"'
         ).classes("nav-active" if destination == active else ""):
             ui.label(title).classes("nav-text")
-    ui.label("Climate Chamber | G02-B\n" + (
+    ui.label(f"Climate Chamber {__version__}\n" + (
         "Chamber OFFLINE — no control" if context.chamber_offline
         else "Supervised physical HIL" if context.physical_hil
         else "Server-side simulation only"
