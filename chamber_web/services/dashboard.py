@@ -41,6 +41,8 @@ class DashboardView:
     quality: ReadingQuality = ReadingQuality.ERROR
     sampled_at_utc: datetime | None = None
     error: str | None = "Awaiting server telemetry"
+    # The configured chamber is not connected (never replaced by a simulator).
+    offline: bool = False
 
 
 class DashboardService:

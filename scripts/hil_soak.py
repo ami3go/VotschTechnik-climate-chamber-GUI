@@ -39,6 +39,11 @@ OPERATOR = ("soak_operator", "StrongOperatorPassword#2")
 SAMPLE_S = 5.0
 BAD_QUALITY_LIMIT_S = 15.0
 MEASURED_MARGIN_C = 3.0
+# GENERAL-profile sessions expire after 30 min idle / 8 h absolute. Renew
+# both soak logins well before the absolute limit; control ownership is bound
+# to the user, not the session, so renewal keeps the operator lease.
+SESSION_RENEW_AFTER_S = 6 * 3600.0
+STOP_RETRY_INTERVAL_S = 5.0
 
 
 def settled_setpoint(chamber, *, timeout_s: float = 90.0) -> float:
@@ -111,9 +116,17 @@ class Soak:
     def postcheck(self, original_setpoint: float) -> None:
         chamber = self.direct()
         try:
+            # Never command a device that is not the authorized chamber: after an
+            # endpoint swap the address may belong to someone else's running test.
+            serial = str(chamber.serial_number).strip()
+            if serial != self.hil.expected_serial:
+                raise Abort(f"chamber identity changed (serial {serial!r}); NOT commanded "
+                            "- manual STOP at the authorized chamber required")
             if chamber.is_running:
                 self.log("postcheck_running_direct_stop")
                 chamber.stop()
+                if chamber.is_running:
+                    raise RuntimeError("direct STOP not verified by fresh readback")
             if abs(chamber.temperature_set_point - original_setpoint) > 0.05:
                 chamber.temperature_set_point = original_setpoint
                 self.log("restored_setpoint", setpoint_c=original_setpoint)
@@ -121,6 +134,28 @@ class Soak:
                      measured_c=chamber.temperature_measured)
         finally:
             chamber.disconnect()
+
+    def postcheck_with_retry(self, original_setpoint: float, window_s: float) -> None:
+        """Retry the direct STOP/readback until verified or ``window_s`` elapses.
+
+        A single attempt left the chamber RUNNING after a 25 s link silence
+        (emulator rehearsal fault-silence): the device answered again ~10 s
+        after the only STOP attempt, and nothing retried. Signals do not cut
+        this short — a controlled, verified STOP is the purpose of shutdown.
+        Run the soak under a watchdog whose cleanup window exceeds ``window_s``.
+        """
+        give_up = time.monotonic() + window_s
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                self.postcheck(original_setpoint)
+                return
+            except Exception as exc:  # noqa: BLE001 - retried, then re-raised
+                self.log("postcheck_retry", attempt=attempt, error=repr(exc))
+                if time.monotonic() + STOP_RETRY_INTERVAL_S > give_up:
+                    raise
+                time.sleep(STOP_RETRY_INTERVAL_S)
 
     # -- service stack ------------------------------------------------------
     def connect(self):
@@ -132,8 +167,26 @@ class Soak:
         self.admin = security.login(*ADMIN)
         security.create_user(self.admin.session, self.admin.csrf, *OPERATOR, Role.OPERATOR)
         self.operator = security.login(*OPERATOR)
+        self.security = security
+        self.logged_in_at = time.monotonic()
         self.dashboard, self.manual = create_demo_control_services(
             security, self.hil, lease_directory=Path.home() / ".chamber_web" / "ownership")
+
+    def keep_sessions_alive(self) -> None:
+        """Keep both soak sessions valid for runs longer than 30 min / 8 h.
+
+        Sampling reads ManualControlService.view(), which authenticates with
+        touch=False and never extends a session. Without this both sessions
+        idle-expire after 30 min: the admin view then fails mid-hold and the
+        admin STOP in main()'s finally block is refused too.
+        """
+        if time.monotonic() - self.logged_in_at >= SESSION_RENEW_AFTER_S:
+            self.admin = self.security.login(*ADMIN)
+            self.operator = self.security.login(*OPERATOR)
+            self.logged_in_at = time.monotonic()
+            self.log("sessions_renewed")
+        for tokens in (self.admin, self.operator):
+            self.security.authenticate(tokens.session)
 
     def send(self, tokens, action: str, **kw):
         outcome = self.manual.command(tokens.session, tokens.csrf, self.manual.chamber_id,
@@ -147,7 +200,19 @@ class Soak:
         if outcome.state.value != "CONFIRMED":
             raise Abort(f"{action} not confirmed: {outcome.state.value} {outcome.message}")
 
+    def reconcile_if_latched(self) -> None:
+        """Admin reconcile only when the controller actually holds a STOP/UNKNOWN latch.
+
+        Reconciling with no latch is refused by the controller and would abort the soak.
+        """
+        view = self.manual.view(self.admin.session, self.manual.chamber_id)
+        if view.stop_latched:
+            self.require(self.admin, "reconcile")
+        else:
+            self.log("reconcile_not_needed")
+
     def sample(self, phase: str, expect: OperationState) -> None:
+        self.keep_sessions_alive()
         started = time.monotonic()
         asyncio.run(self.dashboard.poll_once())
         view = self.manual.view(self.admin.session, self.manual.chamber_id)
@@ -228,7 +293,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stopped-pause", type=float, default=60.0)
     parser.add_argument("--restart", default="24:180", help="target:seconds after STOP/restart")
     parser.add_argument("--deadline", type=float, default=2400.0, help="hard limit, seconds")
+    parser.add_argument("--stop-retry-s", type=float, default=120.0,
+                        help="retry the final direct STOP/readback for this long; keep the "
+                             "outer watchdog cleanup window longer than this")
     args = parser.parse_args(argv)
+    if args.stop_retry_s < 0:
+        parser.error("--stop-retry-s must be >= 0")
 
     # Standalone invocation must not bypass the PIN gate by avoiding the Bash
     # runner. Validate before config discovery, independent driver readback,
@@ -257,15 +327,19 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
 
-    original = soak.precheck()
+    try:
+        original = soak.precheck()
+    except Exception as exc:  # noqa: BLE001 - refuse without touching the chamber
+        reason = f"precheck refused: {type(exc).__name__}: {exc}"
+        soak.log("precheck_refused", reason=reason)
+        soak.summary("REFUSED", reason)
+        return 1
     status, reason = "PASSED", None
     connected = False
     try:
         soak.connect()
         connected = True
-        view = soak.manual.view(soak.admin.session, soak.manual.chamber_id)
-        if view.stop_latched:
-            soak.require(soak.admin, "reconcile")  # chamber independently verified STOPPED
+        soak.reconcile_if_latched()  # chamber independently verified STOPPED by precheck
         soak.require(soak.operator, "claim")
         for index, (target, seconds) in enumerate(plan):
             soak.require(soak.operator, "set_temperature", target_c=target)
@@ -274,7 +348,8 @@ def main(argv: list[str] | None = None) -> int:
             soak.hold(f"run@{target:g}", seconds, OperationState.RUNNING)
         soak.require(soak.operator, "stop")
         soak.hold("stopped", args.stopped_pause, OperationState.STOPPED)
-        soak.require(soak.admin, "reconcile")
+        # A verified operator STOP no longer latches (WP-03); reconcile only a real latch.
+        soak.reconcile_if_latched()
         # STOP does not release the operator lease; claim only if it is free.
         if not soak.manual.view(soak.operator.session, soak.manual.chamber_id).owned_by_actor:
             soak.require(soak.operator, "claim")
@@ -297,7 +372,14 @@ def main(argv: list[str] | None = None) -> int:
                 asyncio.run(soak.dashboard.close())
             except Exception as exc:  # noqa: BLE001
                 soak.log("disconnect_failed", error=repr(exc))
-        soak.postcheck(original)
+        try:
+            soak.postcheck_with_retry(original, args.stop_retry_s)
+        except Exception as exc:  # noqa: BLE001 - still record a verdict
+            # Final STOPPED/setpoint is unverified: never report PASSED, and
+            # still write summary.json so the run leaves evidence.
+            failure = f"postcheck failed, final STOPPED unverified: {type(exc).__name__}: {exc}"
+            soak.log("postcheck_failed", error=repr(exc))
+            status, reason = "ABORTED", f"{reason}; {failure}" if reason else failure
         result = soak.summary(status, reason)
         soak.log("summary", **{k: v for k, v in result.items() if k != "commands"})
     return 0 if status == "PASSED" else 1

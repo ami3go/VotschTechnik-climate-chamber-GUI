@@ -7,7 +7,6 @@ there are no browser-local authoritative copies or automatic profile starts.
 from __future__ import annotations
 
 import asyncio
-import os
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
@@ -15,6 +14,7 @@ from pathlib import Path
 from nicegui import ui
 
 from chamber_web.domain.chamber import ChamberSafetyError
+from chamber_web.persistence.data_paths import folder_database_path, profile_database_path
 from chamber_web.security.auth import AuthenticationError, AuthorizationError, Role
 from chamber_web.security.guards import Permission
 from chamber_web.security.nicegui import (active_tokens, current_actor, get_security,
@@ -41,25 +41,12 @@ from chamber_web.services.profile_runtime import ProfileRunRuntime, run_journal_
 
 def default_database_path() -> Path:
     """Trusted process-owned storage, never a user/browser-selected pathname."""
-    configured = os.environ.get("CHAMBER_PROFILE_DB")
-    if configured:
-        return Path(configured).expanduser()
-    if os.name == "nt":
-        from chamber_web.windows_runtime import state_dir
-        return state_dir() / "profiles.sqlite3"
-    return Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / (
-        "climate-chamber/profiles.sqlite3"
-    )
+    return profile_database_path()
 
 
 @lru_cache(maxsize=4)
 def _profile_store(path: str) -> ProfileStore:
     return ProfileStore(Path(path))
-
-
-def folder_database_path(profile_db: Path) -> Path:
-    """Folders live next to the profile database, in their own file."""
-    return profile_db.with_name(profile_db.stem + ".folders.sqlite3")
 
 
 @lru_cache(maxsize=4)
@@ -328,8 +315,19 @@ _TREE_HEADER = r'''
 def profiles_page() -> None:
     if not require_authenticated_page():
         return
-    service = get_profile_editor_service()
-    execution = get_profile_execution_service()
+    import importlib
+    chamber_online = getattr(importlib.import_module("chamber_web.main"),
+                             "chamber_online", None)
+    if chamber_online is not None and not chamber_online():
+        # No silent simulator: the Chambers page shows why it is offline.
+        ui.navigate.to("/chambers")
+        return
+    try:
+        service = get_profile_editor_service()
+        execution = get_profile_execution_service()
+    except ChamberSafetyError:
+        ui.navigate.to("/chambers")  # nothing online: recover a chamber there
+        return
     can_mutate = current_actor().role in (Role.ADMIN, Role.OPERATOR)
 
     def require_read() -> None:
@@ -1333,6 +1331,11 @@ def profiles_page() -> None:
         button.tooltip(tip)
         button.mark(icon)
         return button
+
+    import chamber_web.main as composition
+    if hasattr(composition, "watch_chamber_runtime"):
+        composition.watch_chamber_runtime(
+            composition.chamber_registry(), service.chamber_id, reload=False)
 
     with page_frame("/profiles", get_dashboard_service(service.chamber_id), title="Profiles"):
         with ui.row().classes("pf-intro items-center no-wrap w-full"):

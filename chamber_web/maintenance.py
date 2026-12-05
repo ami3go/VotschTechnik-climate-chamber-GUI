@@ -22,6 +22,9 @@ def banner(label: str) -> None:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
+    from chamber_web import __version__
+    parser.add_argument("--version", action="version",
+                        version=f"Climate Chamber {__version__}")
     parser.add_argument("--bootstrap-admin", action="store_true",
                         help="Interactive offline first administrator")
     parser.add_argument("--issue-recovery-token", action="store_true")
@@ -32,6 +35,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--verify-security", type=Path)
     parser.add_argument("--stage-restore-security", type=Path)
     parser.add_argument("--restore-directory", type=Path)
+    parser.add_argument("--backup-data", type=Path,
+                        help="Signed backup of ALL data (security, chambers, profiles, "
+                             "run journal) into a new directory")
+    parser.add_argument("--verify-data", type=Path,
+                        help="Verify a --backup-data directory")
+    parser.add_argument("--stage-restore-data", type=Path,
+                        help="Stage a verified --backup-data directory into "
+                             "--restore-directory (new, empty)")
 
 
 def unattended_allowed() -> bool:
@@ -44,7 +55,10 @@ def run(args: argparse.Namespace) -> int | None:
              args.recover_admin, args.reset_credentials,
              args.backup_security is not None,
              args.verify_security is not None,
-             args.stage_restore_security is not None)
+             args.stage_restore_security is not None,
+             args.backup_data is not None,
+             args.verify_data is not None,
+             args.stage_restore_data is not None)
     if sum(bool(mode) for mode in modes) > 1:
         raise ValueError("Choose only one maintenance operation")
     if not any(modes):
@@ -70,10 +84,41 @@ def run(args: argparse.Namespace) -> int | None:
             args.restore_directory)
         banner("Staged restore with all sessions revoked: " + str(output))
         return 0
+    if args.stage_restore_data is not None:
+        if not sys.stdin.isatty():
+            raise RuntimeError("Data restore staging requires a local terminal")
+        if args.restore_directory is None:
+            raise ValueError("--restore-directory required")
+        from chamber_web.persistence.data_backup import stage_application_restore
+        from chamber_web.security.paths import security_directory
+        environment = stage_application_restore(
+            security_directory(), args.stage_restore_data, args.restore_directory)
+        banner("Staged restore with all sessions revoked: " + str(args.restore_directory))
+        banner("Stop the server, then start it with:")
+        for key, value in environment.items():
+            banner(f"  {key}={value}")
+        return 0
     if not sys.stdin.isatty() and not unattended_allowed():
         raise RuntimeError(
             "Security backup/verify requires a local terminal or "
             f"{UNATTENDED_ENV}=1")
+    if args.backup_data is not None or args.verify_data is not None:
+        from chamber_web.persistence.data_backup import (
+            backup_application_data,
+            verify_application_backup,
+        )
+        from chamber_web.persistence.data_paths import profile_database_path
+        from chamber_web.security.paths import security_directory
+        from chamber_web.services.profile_runtime import run_journal_directory
+        if args.backup_data is not None:
+            output = backup_application_data(
+                security_directory(), profile_database_path(),
+                run_journal_directory(), args.backup_data)
+            banner("Application data backup: " + str(output))
+        else:
+            payload = verify_application_backup(security_directory(), args.verify_data)
+            banner(f"Application data backup verified ({len(payload['files'])} files)")
+        return 0
     from chamber_web.security.backup import (
         backup_security_database,
         verify_security_backup,

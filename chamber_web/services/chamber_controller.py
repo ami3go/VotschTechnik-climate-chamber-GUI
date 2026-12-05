@@ -357,7 +357,8 @@ class ChamberController:
 
     def _verified_write(self, operation: Callable, *,
                         running: OperationState | None = None,
-                        target: float | None = None) -> None:
+                        target: float | None = None,
+                        commit_state: str | None = None) -> None:
         ramps = bool(target is not None and self._capabilities is not None and
                      self._capabilities.setpoint_readback_ramp_c_per_min)
         before = None
@@ -384,6 +385,11 @@ class ChamberController:
                 raise ChamberSafetyError("Setpoint readback did not confirm command")
         with self._state_lock:
             self._last_snapshot = snapshot
+            # Commit the verified state on the device worker, atomically with
+            # its readback, so a poll served next never sees new device state
+            # against the old controller state (spurious "Unexpected RUNNING").
+            if commit_state is not None and not self._stop_latched:
+                self._state = commit_state
 
     def set_temperature(self, chamber_id: str, target_c: float,
                         *, operator_token: str | None = None) -> None:
@@ -470,12 +476,12 @@ class ChamberController:
                 raise ChamberSafetyError("Backend cannot verify running state")
         self._submit("start",
                      lambda: self._verified_write(
-                         self._backend.start, running=OperationState.RUNNING),
+                         self._backend.start, running=OperationState.RUNNING,
+                         commit_state="RUNNING"),
                      mutation=True, operator_token=operator_token)
         with self._state_lock:
             if self._stop_latched:
                 raise ChamberSafetyError("START result superseded by STOP/FAULT")
-            self._state = "RUNNING"
 
     def set_profile_running(self, chamber_id: str, running: bool, *,
                             operator_token: str | None = None) -> None:
@@ -501,13 +507,14 @@ class ChamberController:
         operation = self._backend.start if running else self._backend.stop
         self._submit(
             "profile_run_on" if running else "profile_run_off",
-            lambda: self._verified_write(operation, running=expected),
+            lambda: self._verified_write(
+                operation, running=expected,
+                commit_state="RUNNING" if running else "VERIFIED_STOPPED"),
             mutation=True, operator_token=operator_token,
         )
         with self._state_lock:
             if self._stop_latched:
                 raise ChamberSafetyError("Profile run result superseded by STOP/FAULT")
-            self._state = "RUNNING" if running else "VERIFIED_STOPPED"
 
     def set_digital_output(self, chamber_id: str, number: int, state: bool, *,
                            operator_token: str | None = None) -> None:
@@ -600,17 +607,20 @@ class ChamberController:
 
     def status(self, chamber_id: str) -> ChamberSnapshot:
         self._check_id(chamber_id)
-        try:
-            snapshot = self._submit(
-                "poll", lambda: self._require_readback(self._backend.read_status()),
-                priority=20,
-            )
+        def poll() -> ChamberSnapshot:
+            snapshot = self._require_readback(self._backend.read_status())
+            # Judged on the device worker against the state at read time; a
+            # caller-side check could compare a stale reading with a newer
+            # START or verified STOP and trip the latch spuriously.
             with self._state_lock:
                 self._last_snapshot = snapshot
                 if (self._state == "VERIFIED_STOPPED" and
                         snapshot.operation_state is OperationState.RUNNING):
                     self._trip("Unexpected RUNNING after verified STOP")
             return snapshot
+
+        try:
+            return self._submit("poll", poll, priority=20)
         except Exception:
             with self._state_lock:
                 identity = self._identity
@@ -641,8 +651,20 @@ class ChamberController:
             )
             self._poll_thread.start()
 
+    @property
+    def released(self) -> bool:
+        """True once the worker has ended and the device lease is no longer held."""
+        with self._state_lock:
+            return self._closed and not self._lease.held
+
     def disconnect(self, chamber_id: str) -> None:
-        """Fence queued control before any backend disconnect; no implicit STOP."""
+        """Fence queued control before any backend disconnect; no implicit STOP.
+
+        If the backend's disconnect raises, teardown still completes and the
+        lease is released as UNCERTAIN, then the error is raised. If the I/O
+        worker does not answer in time, the lease is kept and the call may be
+        repeated.
+        """
         self._check_id(chamber_id)
         self._poll_stop.set()
         with self._state_lock:
@@ -681,23 +703,32 @@ class ChamberController:
         # Verify again on the I/O worker AFTER every already-admitted action:
         # an in-flight START could have completed after the initial sample.
         # A failed readback must not prevent best-effort backend cleanup.
-        def close_backend() -> bool:
+        def close_backend() -> tuple[bool, Exception | None]:
             stopped_now = False
             try:
                 observed = self._require_readback(self._backend.read_status())
                 stopped_now = observed.operation_state is OperationState.STOPPED
             except Exception:
                 pass  # uncertainty is preserved in the persistent lease
-            self._backend.disconnect()
-            return stopped_now
+            try:
+                self._backend.disconnect()
+            except Exception as exc:
+                # The call returned, so no I/O is still running on this device.
+                return False, exc
+            return stopped_now, None
 
         # If an adapter hangs, retain the exclusive OS lock.
-        final_stop_readback = self._submit(
-            "disconnect", close_backend, priority=-50,
-        )
+        try:
+            final_stop_readback, failure = self._submit(
+                "disconnect", close_backend, priority=-50,
+            )
+        except BaseException:
+            with self._state_lock:
+                self._disconnecting = False  # STOP and disconnect can be retried
+            raise
         with self._state_lock:
             verified = (
-                fresh_stop and final_stop_readback and
+                failure is None and fresh_stop and final_stop_readback and
                 disconnect_generation == self._generation
             )
             self._closed = True
@@ -708,3 +739,7 @@ class ChamberController:
         if self._thread.is_alive():
             raise ChamberSafetyError("Worker still active; process lock retained")
         self._lease.close(verified_stopped=verified)
+        if failure is not None:
+            raise ChamberConnectionError(
+                "Backend disconnect failed; device lease released as UNCERTAIN"
+            ) from failure

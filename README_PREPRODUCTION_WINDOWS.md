@@ -34,22 +34,32 @@ Logs and state: `%LOCALAPPDATA%\ClimateChamber\App\` (`app.log`, rotated at
 
 - Create an `Operator` account in **Admin → Accounts**. Only `Administrator`
   and `Operator` may command the chamber; `Viewer` is read-only.
-- **Manual control** on real hardware requires all `CHAMBER_HIL_*` values,
-  including `CHAMBER_HIL_ACK=SUPERVISED-PHYSICAL-HIL`, a private non-loopback
-  chamber IPv4 address and a matching serial/envelope.
-- **Physical profile runs** additionally require a site-signed H02 permit
-  (`CHAMBER_H02_PERMIT_FILE`, `CHAMBER_H02_TRUSTED_KEY`, `CHAMBER_H02_WITNESS`,
-  `CHAMBER_GUI_COMMIT`, `CHAMBER_DRIVER_COMMIT`). The permit binds the exact
-  GUI/driver revisions, the operator's account name, the witness, the profile
-  checksum, temperature targets and the watchdog budgets. The frozen bundle
-  carries an integrity-manifested `build-revision.json` so those revisions are
-  readable without a git checkout.
-- Before the first physical run in a shift, the operator presses **Confirm
-  STOP Procedure** on the Profiles page. That act is audited
-  (`profile.stop_procedure`), lasts 12 hours for that account, and is required
-  in addition to the launch-time HIL acknowledgement. Web STOP is not an
-  emergency stop; the chamber's own controls and emergency stop remain
-  primary.
+- **Adding a physical chamber:** an Administrator opens **Chambers → Add a
+  chamber**, chooses the Vötsch driver, and enters the chamber's private IPv4
+  address, its serial number and the approved temperature envelope, then
+  confirms with the administrator password. The serial is checked against the
+  device before the first command; a mismatch keeps the chamber offline. It
+  connects immediately; no restart is needed.
+- New physical chambers get **full manual control and profile runs**
+  (isolated-lab admission). That means sign-in roles, verified STOPPED before
+  start, the software envelope, run deadlines, telemetry checks and the run
+  journal, but **no** signed permit, witness or independent watchdog process.
+  This is an accepted site decision. The chamber's own limits, over-temperature
+  protection and emergency stop remain the primary safety layer.
+- Physical chambers are allowed when the server is on a LAN
+  (`CHAMBER_HIL_ALLOW_LAN` defaults to allowed). An Administrator can refuse
+  them with **Admin → Physical chambers over LAN**; `CHAMBER_HIL_ALLOW_LAN=0`
+  at start is a lock the browser cannot override.
+- A chamber that cannot connect is shown **OFFLINE** with its reason. The
+  server never substitutes the simulator for it. An Administrator can
+  **Reconnect** it from the Chambers page.
+- A chamber configured through `CHAMBER_HIL_*` environment variables (scripts,
+  hardware tests) keeps the older supervised H02 path. Its physical profile
+  runs need a site-signed permit (`CHAMBER_H02_PERMIT_FILE`,
+  `CHAMBER_H02_TRUSTED_KEY`, `CHAMBER_H02_WITNESS`, `CHAMBER_GUI_COMMIT`,
+  `CHAMBER_DRIVER_COMMIT`) and a once-per-shift **Confirm STOP Procedure** on
+  the Profiles page (audited as `profile.stop_procedure`).
+- Web STOP is not an emergency stop.
 
 ## Limits of this variant
 
@@ -79,6 +89,10 @@ Back up the security database with its signed manifest:
 server\ClimateChamberServer.exe --backup-security D:\backup\security-2026-10-22.sqlite3
 server\ClimateChamberServer.exe --verify-security D:\backup\security-2026-10-22.sqlite3
 ```
+
+For **all** data (security, chamber catalogue, profiles and the run journal)
+use `--backup-data`, `--verify-data` and `--stage-restore-data`; see
+[docs/DATA_BACKUP.md](docs/DATA_BACKUP.md).
 
 Backups refuse an existing destination. Set `CHAMBER_UNATTENDED_MAINTENANCE=1`
 to allow a scheduled task to run backup/verify without a terminal; credential

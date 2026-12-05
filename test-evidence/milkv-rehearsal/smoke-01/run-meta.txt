@@ -1,0 +1,3 @@
+commit=a4c4d76b97704da64254ae6f307e9769ebb7247e dirty=0
+driver=d22dc05687cac4c5cdef440fb52b05965ed3d146
+plan=25:90,26:60 pause=30 restart=24:60 deadline=900

@@ -55,6 +55,10 @@ class ChamberManager:
         self._check_id(chamber_id)
         self._controller.disconnect(chamber_id)
 
+    def released(self, chamber_id: str) -> bool:
+        self._check_id(chamber_id)
+        return self._controller.released
+
     def status(self, chamber_id: str):
         self._check_id(chamber_id)
         return self._controller.status(chamber_id)

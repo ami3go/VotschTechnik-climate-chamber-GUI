@@ -174,6 +174,11 @@ class ChamberRuntime:
         host = self.supervision
         return host is not None and host.alive()
 
+    @property
+    def released(self) -> bool:
+        """True once the controller no longer holds the device."""
+        return self.manager.released(self.chamber_id)
+
     # --- profiles ------------------------------------------------------------
     @property
     def execution_service(self):
@@ -225,18 +230,27 @@ class ChamberRuntime:
                                       supervisor_alive=self.supervisor_alive)
 
     async def close(self) -> None:
-        """STOP any profile run, then watchdog, then the device connection."""
+        """STOP any profile run, then watchdog, then the device connection.
+
+        A close that fails can be repeated.
+        """
         with self._lock:
             if self._closed:
                 return
             self._closed = True
             execution, self._execution = self._execution, None
         try:
-            if execution is not None:
-                await execution.shutdown()
-        finally:
             try:
-                if self.supervision is not None:
-                    self.supervision.close()
+                if execution is not None:
+                    await execution.shutdown()
             finally:
-                await self.dashboard.close()
+                try:
+                    if self.supervision is not None:
+                        host, self.supervision = self.supervision, None
+                        host.close()
+                finally:
+                    await self.dashboard.close()
+        except BaseException:
+            with self._lock:
+                self._closed = False
+            raise
