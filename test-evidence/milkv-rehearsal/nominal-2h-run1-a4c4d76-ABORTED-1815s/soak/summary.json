@@ -1,0 +1,47 @@
+{
+  "status": "ABORTED",
+  "reason": "AuthenticationError: Session invalid or expired",
+  "duration_s": 1815.2,
+  "samples": 354,
+  "running_samples": 354,
+  "non_good_samples": 0,
+  "measured_min_c": 24.47,
+  "measured_max_c": 25.0,
+  "latency_ms_max": 23,
+  "latency_ms_mean": 11,
+  "commands": [
+    {
+      "t_s": 14.8,
+      "utc": "2026-11-28T19:26:10+00:00",
+      "event": "command",
+      "action": "reconcile",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback"
+    },
+    {
+      "t_s": 14.8,
+      "utc": "2026-11-28T19:26:10+00:00",
+      "event": "command",
+      "action": "claim",
+      "state": "CONFIRMED",
+      "message": "Server operator-lease transition confirmed"
+    },
+    {
+      "t_s": 39.7,
+      "utc": "2026-11-28T19:26:35+00:00",
+      "event": "command",
+      "action": "set_temperature",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback",
+      "target_c": 25.0
+    },
+    {
+      "t_s": 40.7,
+      "utc": "2026-11-28T19:26:36+00:00",
+      "event": "command",
+      "action": "start",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback"
+    }
+  ]
+}

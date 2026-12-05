@@ -1,0 +1,12 @@
+{"t_s": 2.0, "utc": "2026-11-28T22:35:24+00:00", "event": "precheck", "serial": "99990000000001", "measured_c": 24.94, "setpoint_c": 23.0, "running": false}
+{"t_s": 2.8, "utc": "2026-11-28T22:35:25+00:00", "event": "command", "action": "reconcile", "state": "CONFIRMED", "message": "Confirmed by authoritative physical device readback"}
+{"t_s": 2.8, "utc": "2026-11-28T22:35:25+00:00", "event": "command", "action": "claim", "state": "CONFIRMED", "message": "Server operator-lease transition confirmed"}
+{"t_s": 27.8, "utc": "2026-11-28T22:35:50+00:00", "event": "command", "action": "set_temperature", "state": "CONFIRMED", "message": "Confirmed by authoritative physical device readback", "target_c": 25.0}
+{"t_s": 28.9, "utc": "2026-11-28T22:35:51+00:00", "event": "command", "action": "start", "state": "CONFIRMED", "message": "Confirmed by authoritative physical device readback"}
+{"t_s": 111.1, "utc": "2026-11-28T22:37:13+00:00", "event": "abort", "reason": "Abort: telemetry not GOOD for too long"}
+{"t_s": 111.1, "utc": "2026-11-28T22:37:13+00:00", "event": "command", "action": "stop", "state": "UNKNOWN", "message": "Command refused or unverified: ChamberProtocolError (Backend stop failed). Device state is not guaranteed."}
+{"t_s": 113.1, "utc": "2026-11-28T22:37:15+00:00", "event": "postcheck_retry", "attempt": 1, "error": "ChamberTransportError('Communication failed; command outcome may be unknown: timed out')"}
+{"t_s": 118.1, "utc": "2026-11-28T22:37:20+00:00", "event": "postcheck_running_direct_stop"}
+{"t_s": 118.2, "utc": "2026-11-28T22:37:20+00:00", "event": "restored_setpoint", "setpoint_c": 23.0}
+{"t_s": 118.2, "utc": "2026-11-28T22:37:20+00:00", "event": "postcheck", "running": false, "measured_c": 24.99}
+{"t_s": 118.2, "utc": "2026-11-28T22:37:20+00:00", "event": "summary", "status": "ABORTED", "reason": "Abort: telemetry not GOOD for too long", "duration_s": 118.2, "samples": 17, "running_samples": 13, "non_good_samples": 4, "measured_min_c": 24.94, "measured_max_c": 24.98, "latency_ms_max": 2015, "latency_ms_mean": 129}

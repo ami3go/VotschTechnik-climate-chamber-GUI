@@ -11,6 +11,12 @@ separately and are never implied by a version number.
 
 ## [Unreleased]
 
+### Fixed
+- `scripts/hil_soak.py` can run soaks longer than 30 min: sessions are kept
+  alive and renewed, the final direct STOP is retried until a fresh STOPPED
+  readback, a device with a different serial is never commanded, and an
+  unverified final state is never reported as PASSED (#124).
+
 ## [1.0.0rc1] — not yet released
 
 First versioned NiceGUI web release candidate. Replaces the retired Tkinter
