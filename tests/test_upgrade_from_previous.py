@@ -9,7 +9,9 @@ that version's checkout and add a directory named after its commit.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -37,6 +39,12 @@ class UpgradeFromPreviousTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.data = Path(tmp.name) / "data"
         shutil.copytree(FIXTURES / self.version, self.data)
+        if os.name != "nt":
+            # Git does not keep file modes; a real installation's security
+            # directory is private (the store refuses a readable key file).
+            (self.data / "security").chmod(0o700)
+            for path in (self.data / "security").iterdir():
+                path.chmod(0o600)
         self.expected = json.loads((self.data / "expected.json").read_text(encoding="utf-8"))
         self.security_dir = self.data / "security"
 
@@ -56,6 +64,9 @@ class UpgradeFromPreviousTests(unittest.TestCase):
             legacy_settings=self.security_dir / "chamber_settings.json",
             runtime_options={"lease_directory": self.data / "leases",
                              "watchdog_root_provider": lambda: self.data / "wd"})
+        # Release lease files before the temporary directory is removed
+        # (Windows cannot delete files that are still open).
+        self.addCleanup(lambda: asyncio.run(registry.close_all()))
         states = {s.chamber_id: (s.online, s.label) for s in registry.slots()}
         self.assertEqual(states, {"demo-chamber": (True, "Simulator"),
                                   "rig-b": (True, "Rig B")})
