@@ -45,7 +45,19 @@ Verified on GitHub at `main` `ec68212`. Every PR below passed its exact-head CI 
 | [#144](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/144) | Windows CI: longer thread-join headroom and better watchdog-test diagnostics |
 | [#135](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/135) | Plugins: Vötsch adapter and automotive library load as plugins; admin **Plugins** page. **Changes the physical adapter load path: H01 required before physical use** |
 
-**Owner-accepted decisions (not open items):** new physical chambers use isolated-lab admission without an independent watchdog (#132); physical chambers over LAN allowed by default (#133); factory credentials warn but do not block.
+### Added later on 2026-12-05 (merged to `main` `b420303`; each with exact-head CI and a local full offline suite)
+
+| PR | Outcome |
+| --- | --- |
+| [#147](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/147) | Release build starts the **frozen** server (`/login` served) and runs its `--backup-data` / `--verify-data` on Windows |
+| [#148](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/148) | Upgrade test: data written by the previous version (`d658332`) opens unchanged (accounts, audit chain, chambers, LAN choice, profiles, folders, completed run) |
+| [#149](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/149) | Watchdog heartbeat is built from the latest verified reading and its true age, not a fresh device read (owner-approved safety-component change). **It does not fix the intermittent Windows `test_real_independent_watchdog_process_supervises_mock_chamber` failure**; the test now reports ACK gaps and heartbeat-state timing when it fails |
+| [#150](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/150) | A non-owner's refused command no longer makes the lease owner's successful command report UNKNOWN; multi-client load test (no SQLite lock errors) |
+| [#151](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/151) | Weekly and per-change `pip-audit` of the shipped runtime closure |
+| [#152](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/152) | Simulated endurance run (Linux and Windows): fails on growing threads, open files or memory |
+| [#154](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/154) | `opentelemetry-api` 1.45.1 → 1.45.2 in the W02 closure (CVE-2026-126360); audit has no accepted advisories left |
+
+**Owner-accepted decisions (not open items):** new physical chambers use isolated-lab admission without an independent watchdog (#132); physical chambers over LAN allowed by default (#133); factory credentials warn but do not block; run-journal evidence needs no retention policy (dev-only); the H01 bench run is deliberately postponed.
 
 **Still open (cannot be closed from CI):**
 
@@ -55,7 +67,7 @@ Verified on GitHub at `main` `ec68212`. Every PR below passed its exact-head CI 
 - Clean disconnected Windows 10/11 install, power loss, backup/restore drill.
 - Independent G08 security review and site LAN approval.
 - Branch protection on `main` (owner setting).
-- Windows CI has intermittent, unrelated failures (watchdog-subprocess timing, SQLite/file locks), resolved by rerun so far; not yet root-caused.
+- Windows CI still fails intermittently in `test_real_independent_watchdog_process_supervises_mock_chamber` ("Supervisor heartbeat lost"; seen on 5 runs). The device-I/O cause was fixed in #149 but the flake recurred; root cause open, diagnostics added. Other past Windows failures (SQLite/file locks, thread-join timing) were test timing and are addressed in #144 and #148.
 - Signed R01 GO decision. **R01: NO-GO.**
 
 ## 0. Architectural contract and scope
