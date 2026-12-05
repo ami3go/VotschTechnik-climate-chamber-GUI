@@ -835,8 +835,10 @@ class RealHostIntegrationTests(unittest.TestCase):
             host.timeline_path.with_name("watchdog-child.jsonl")))
         self.assertNotIn("STOP_REQUEST", host_events)
         self.assertNotIn("FAULT", child_events)
-        self.assertFalse(host.latched)
-        self.assertTrue(host.alive())
+        # Name the latch reason and the whole timeline so an intermittent CI
+        # failure is diagnosable from the log instead of a bare True/False.
+        self.assertFalse(host.latched, (host.error, read_jsonl(host.timeline_path)))
+        self.assertTrue(host.alive(), host.error)
 
     def test_child_fault_stops_the_runner_before_dispatch(self):
         tmp = TemporaryDirectory()

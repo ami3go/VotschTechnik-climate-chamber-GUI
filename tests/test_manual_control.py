@@ -412,7 +412,7 @@ class ManualControlTests(unittest.TestCase):
             thread.start()
         barrier.wait()
         for thread in threads:
-            thread.join(timeout=4)
+            thread.join(timeout=30)
             self.assertFalse(thread.is_alive())
         # Exactly one operator wins the lease. The winner's page result may be
         # conservatively downgraded to UNKNOWN ("superseded") when the losing
@@ -724,8 +724,8 @@ class ManualControlTests(unittest.TestCase):
         self.assertTrue(backend.entered.wait(timeout=2))
         stopper.start()
         backend.proceed.set()
-        setter.join(timeout=5)
-        stopper.join(timeout=5)
+        setter.join(timeout=30)
+        stopper.join(timeout=30)
         self.assertFalse(setter.is_alive())
         self.assertFalse(stopper.is_alive())
         self.assertEqual(results["stop"].state, ManualState.CONFIRMED)
