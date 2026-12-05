@@ -7,7 +7,6 @@ there are no browser-local authoritative copies or automatic profile starts.
 from __future__ import annotations
 
 import asyncio
-import os
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
@@ -15,6 +14,7 @@ from pathlib import Path
 from nicegui import ui
 
 from chamber_web.domain.chamber import ChamberSafetyError
+from chamber_web.persistence.data_paths import folder_database_path, profile_database_path
 from chamber_web.security.auth import AuthenticationError, AuthorizationError, Role
 from chamber_web.security.guards import Permission
 from chamber_web.security.nicegui import (active_tokens, current_actor, get_security,
@@ -52,25 +52,12 @@ from chamber_web.services.profile_runtime import ProfileRunRuntime, run_journal_
 
 def default_database_path() -> Path:
     """Trusted process-owned storage, never a user/browser-selected pathname."""
-    configured = os.environ.get("CHAMBER_PROFILE_DB")
-    if configured:
-        return Path(configured).expanduser()
-    if os.name == "nt":
-        from chamber_web.windows_runtime import state_dir
-        return state_dir() / "profiles.sqlite3"
-    return Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / (
-        "climate-chamber/profiles.sqlite3"
-    )
+    return profile_database_path()
 
 
 @lru_cache(maxsize=4)
 def _profile_store(path: str) -> ProfileStore:
     return ProfileStore(Path(path))
-
-
-def folder_database_path(profile_db: Path) -> Path:
-    """Folders live next to the profile database, in their own file."""
-    return profile_db.with_name(profile_db.stem + ".folders.sqlite3")
 
 
 @lru_cache(maxsize=4)
