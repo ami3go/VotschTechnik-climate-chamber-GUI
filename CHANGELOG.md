@@ -23,6 +23,11 @@ separately and are never implied by a version number.
 - Tag-triggered release build: `v*` tags (matching `chamber_web.__version__`)
   build and verify the unsigned pre-production Windows bundle (#142).
 
+### Security
+- Shipped `opentelemetry-api` upgraded 1.45.1 → 1.45.2 in the reviewed W02
+  runtime closure (CVE-2026-126360: quadratic-time `traceparent` parsing).
+  The dependency audit has no accepted advisories left.
+
 ### Fixed
 - A frozen pre-production bundle outside a git checkout could not find its
   build-revision stamp, so its self-test failed and H02 permit binding failed
