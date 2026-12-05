@@ -244,13 +244,13 @@
       "version": "3.18.0"
     },
     {
-      "filename": "opentelemetry_api-1.45.1-py3-none-any.whl",
+      "filename": "opentelemetry_api-1.45.2-py3-none-any.whl",
       "license": "NOASSERTION",
       "name": "opentelemetry-api",
       "requires_python": ">=3.10",
-      "sha256": "b31553efa588ae44bc306f863c785c5333a9ecc091248c6ee68b4b6c87fdedfb",
-      "url": "https://files.pythonhosted.org/packages/1e/41/f7dcf80b81ee8e71c1a2b59f14208bc723edbd89ed027a73b175abf6348e/opentelemetry_api-1.45.1-py3-none-any.whl",
-      "version": "1.45.1"
+      "sha256": "2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34",
+      "url": "https://files.pythonhosted.org/packages/a9/2d/610db864d7513158cebb8f36cc88e67e73bd6c7aa1905ef18d89e1281c81/opentelemetry_api-1.45.2-py3-none-any.whl",
+      "version": "1.45.2"
     },
     {
       "filename": "orjson-3.13.0-cp312-cp312-win_amd64.whl",
