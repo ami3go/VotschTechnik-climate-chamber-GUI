@@ -112,12 +112,14 @@ class ManualControlService:
     def __init__(self, manager: ChamberManager, dashboard: DashboardService,
                  authorized: AuthorizedChamber, security: SecurityStore,
                  chamber_id: str, *, max_sample_age_s: float = 5.0,
-                 physical_hil=None):
+                 physical_hil=None, physical_backend_id: str = "votsch"):
         self.chamber_id = validate_chamber_id(chamber_id)
         if physical_hil is not None and physical_hil.chamber_id != self.chamber_id:
             raise ChamberSafetyError("HIL authorization is for a different chamber")
         # Explicit launch-time supervised HIL authorization; None = simulation only.
         self._hil = physical_hil
+        # Backend id of the configured physical adapter; identity must match it.
+        self._physical_backend_id = physical_backend_id
         if manager.configured_ids() != (self.chamber_id,) or dashboard.chamber_id != self.chamber_id:
             raise ChamberSafetyError("Manual service wrong device identity")
         if not 0 < max_sample_age_s <= 60 or not math.isfinite(max_sample_age_s):
@@ -143,7 +145,7 @@ class ManualControlService:
             return False
         if identity.is_simulation:
             return self._hil is None
-        return (self._hil is not None and identity.backend_id == "votsch" and
+        return (self._hil is not None and identity.backend_id == self._physical_backend_id and
                 identity.serial_number == self._hil.expected_serial)
 
     def _require_mock(self, identity) -> None:

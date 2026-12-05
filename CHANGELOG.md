@@ -12,6 +12,11 @@ separately and are never implied by a version number.
 ## [Unreleased]
 
 ### Added
+- Plugins: the Vötsch adapter and the automotive standards library load as
+  plugins; an administrator **Plugins** page lists drivers and libraries with
+  version, source and errors, and can check (never install) for updates.
+  Hardware: H01 requalification is required for the changed adapter load path
+  (#135).
 - Signed backup, verification and staged restore of **all** application data
   (security, chamber catalogue, profiles, run journal): `--backup-data`,
   `--verify-data`, `--stage-restore-data` (#140, `docs/DATA_BACKUP.md`).
@@ -22,6 +27,9 @@ separately and are never implied by a version number.
 - A frozen pre-production bundle outside a git checkout could not find its
   build-revision stamp, so its self-test failed and H02 permit binding failed
   closed (#142).
+- The hardware test for refusing a command without the operator lease
+  started the real chamber, because Start claims a free lease (#69); the
+  operator now holds the lease first (#145).
 - `scripts/hil_soak.py` can run soaks longer than 30 min: sessions are kept
   alive and renewed, the final direct STOP is retried until a fresh STOPPED
   readback, a device with a different serial is never commanded, and an

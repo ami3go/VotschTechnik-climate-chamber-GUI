@@ -132,6 +132,21 @@ class WebViewsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shown.serial_number, "ABC123")
         self.assertEqual(shown.identity_status, "Live identity verified")
 
+    def test_dashboard_identity_follows_the_configured_driver(self):
+        from chamber_web.domain.chamber import ChamberIdentity
+        from chamber_web.services.dashboard import DashboardView
+        identity = ChamberIdentity("lab-1", "acme", "ACME", "TC-200", "ABC123", False)
+        view = DashboardView("lab-1", identity=identity, quality=ReadingQuality.GOOD,
+                             sampled_at_utc=datetime.now(timezone.utc))
+        verified = project_chamber_identity(
+            view, configured_address="192.168.10.20", expected_serial="ABC123",
+            physical_backend_id="acme")
+        self.assertEqual(verified.identity_status, "Live identity verified")
+        # The same identity is not verified for a chamber configured as Vötsch.
+        other = project_chamber_identity(
+            view, configured_address="192.168.10.20", expected_serial="ABC123")
+        self.assertNotEqual(other.identity_status, "Live identity verified")
+
     def test_dashboard_identity_unavailable_does_not_claim_live_identity(self):
         from chamber_web.services.dashboard import DashboardView
         from chamber_web.domain.chamber import ChamberIdentity

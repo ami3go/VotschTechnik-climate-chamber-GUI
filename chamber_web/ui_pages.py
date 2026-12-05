@@ -27,6 +27,7 @@ NAV_ITEMS = (
     ("history", "Run History", "/history"),
     ("list_alt", "Logs", "/logs"),
     ("settings", "Settings", "/settings"),
+    ("extension", "Plugins", "/plugins"),
     ("admin_panel_settings", "Admin", "/admin"),
 )
 

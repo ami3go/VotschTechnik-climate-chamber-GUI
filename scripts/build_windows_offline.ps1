@@ -183,11 +183,22 @@ try {
     $freeze = @(
         "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
         "--name", "ClimateChamberServer", "--paths", $repo,
+        "--paths", (Join-Path $repo "plugins/votsch"),
+        "--paths", (Join-Path $repo "plugins/automotive_standards"),
+        "--collect-data", "chamber_library_automotive",
         "--distpath", (Join-Path $work "frozen"), "--workpath", (Join-Path $work "build"),
         "--specpath", $work, "--collect-all", "nicegui", "--collect-data", "chamber_web",
         "--hidden-import", "chamber_web.adapters.fake",
         "--hidden-import", "chamber_web.adapters.alternate_stub",
         "--hidden-import", "chamber_web.adapters.votsch",
+        "--hidden-import", "chamber_adapter_votsch.adapter",
+        "--hidden-import", "chamber_adapter_votsch.backend",
+        "--hidden-import", "chamber_web.libraries.registry",
+        "--hidden-import", "chamber_library_automotive.library",
+        "--hidden-import", "chamber_library_automotive.templates",
+        "--hidden-import", "chamber_library_automotive.parametric",
+        "--hidden-import", "chamber_library_automotive.family",
+        "--hidden-import", "chamber_library_automotive.partial",
         "--hidden-import", "chamber_web.adapters.registry"
     )
     if (-not $SimulationOnly) { $freeze += @("--collect-all", "VotschTechnikClimateChamber") }

@@ -2,10 +2,29 @@
 
 Every chamber names a **driver adapter** by key. The server ships two:
 
-| Key | Kind | Driver |
-|---|---|---|
-| `simulator` | simulation | in-memory `FakeBackend` |
-| `votsch` | hardware | external [VotschTechnik-climate-chamber-Python](https://github.com/ami3go/VotschTechnik-climate-chamber-Python) driver via `VotschBackend` (the only module allowed to import it) |
+| Key | Kind | Where | Driver |
+|---|---|---|---|
+| `simulator` | simulation | built-in (`chamber_web/adapters/fake.py`) | in-memory `FakeBackend` |
+| `votsch` | hardware | **bundled plugin** (`plugins/votsch`, package `chamber-adapter-votsch`) | external [VotschTechnik-climate-chamber-Python](https://github.com/ami3go/VotschTechnik-climate-chamber-Python) driver via `VotschBackend` (the only module allowed to import it) |
+
+### Updating the Vötsch adapter
+
+The Vötsch adapter is a separate package with its own version
+(`plugins/votsch/chamber_adapter_votsch/__init__.py`). The server loads the bundled copy by
+default. To update it without changing GUI code, install a newer version into the server
+environment and restart:
+
+```bash
+python -m pip install ./plugins/votsch          # or a reviewed chamber-adapter-votsch wheel
+```
+
+An installed copy takes precedence over the bundled one. The Chambers page shows which copy is
+active (`bundled plugin` or `installed plugin`). The external driver itself stays pinned in
+`requirements-hardware.txt`. Any change to a hardware adapter or driver is software-only until
+H01 is re-run on the chamber with the operator PIN. Frozen Windows bundles (W02) contain the
+adapter and can only be updated by rebuilding the bundle.
+
+`chamber_web.adapters.votsch` remains as a compatibility alias of `chamber_adapter_votsch.backend`.
 
 Other manufacturers are added as **separately installed Python packages**. The GUI code is not
 changed, and a broken driver affects only the chambers that use it.
@@ -43,6 +62,9 @@ def adapter_spec():
 acme = "acme_chamber.adapter:adapter_spec"
 ```
 
+   Optionally pass `discover=lambda network: [...]` for read-only network discovery (hardware
+   adapters only). Each device needs `address` and `serial_number`; the Chambers page then
+   preselects your driver for that device. Discovery must never connect a controller.
 4. On the server, install the package and allow-list it: `CHAMBER_ADAPTER_PLUGINS=acme`. Only
    allow-listed entry points are loaded; the browser can choose only among registered keys and can
    never name a module.

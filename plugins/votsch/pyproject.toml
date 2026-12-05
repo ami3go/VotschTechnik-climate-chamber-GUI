@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chamber-adapter-votsch"
+dynamic = ["version"]
+description = "Vötsch climate chamber driver adapter plugin for the chamber GUI"
+requires-python = ">=3.10"
+# The host GUI (chamber_web) provides the adapter API. The external driver is
+# pinned by the GUI's requirements-hardware.txt; it is imported lazily, so the
+# simulator-only GUI runs without it.
+dependencies = []
+
+[project.optional-dependencies]
+hardware = ["VotschTechnikClimateChamber"]
+
+[project.entry-points."chamber_web.adapters"]
+votsch = "chamber_adapter_votsch.adapter:adapter_spec"
+
+[tool.setuptools]
+packages = ["chamber_adapter_votsch"]
+
+[tool.setuptools.dynamic]
+version = {attr = "chamber_adapter_votsch.__version__"}

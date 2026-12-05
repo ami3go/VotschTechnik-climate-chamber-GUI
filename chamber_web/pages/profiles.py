@@ -30,18 +30,7 @@ from chamber_web.pages.profile_tree import (
     folder_choices,
     folder_node_id, index_nodes, library_nodes, node_path, profile_node_id,
 )
-from chamber_web.services.automotive_profile_templates import (
-    candidate_draft, method_templates, standard_templates,
-)
-from chamber_web.services.automotive_family_profiles import (
-    family_methods, family_methods_by_standard,
-)
-from chamber_web.services.automotive_parametric_profiles import (
-    parametric_draft, recipe_for,
-)
-from chamber_web.services.automotive_partial_profiles import (
-    PARTIAL_METHOD_IDS, assess_partial_coverage, partial_candidate_draft,
-)
+from chamber_web.libraries.registry import default_library_registry
 from chamber_web.services.profile_editor import (
     DuplicateProfileError, EditorDraft, ProfileEditorService,
     compatibility_warnings,
@@ -228,6 +217,11 @@ def _rows(draft: EditorDraft) -> list[dict]:
                 row[key] = value if value is not None else ""
         rows.append(row)
     return rows
+
+
+def _automotive_library():
+    """The automotive standards library plugin, or None when it is unavailable."""
+    return default_library_registry().library("automotive")
 
 
 # Starting values for library templates whose source leaves a value to the
@@ -485,14 +479,20 @@ def profiles_page() -> None:
             + " · ramps from set gradients; reach waits not included")
 
     # ------------------------------ explorer tree ------------------------------
-    standards = standard_templates()
-    methods = {item.id: item for item in (*method_templates(), *family_methods())}
-    extracted_count = len(method_templates())
-    generic_by_standard = family_methods_by_standard()
+    # The standards library is a plugin; the page works without it.
+    library = _automotive_library()
+    standards = library.standards() if library is not None else ()
+    extracted = library.methods() if library is not None else ()
+    generic = library.generic_methods() if library is not None else ()
+    methods = {item.id: item for item in (*extracted, *generic)}
+    extracted_count = len(extracted)
+    generic_by_standard = library.generic_methods_by_standard() if library is not None else {}
     generic_ids = {i for ids in generic_by_standard.values() for i in ids}
+    partial_ids = library.partial_method_ids if library is not None else frozenset()
     standards_by_id = {item.id: item for item in standards}
-    automotive_root = automotive_nodes(standards, methods, PARTIAL_METHOD_IDS,
-                                       generic_by_standard)
+    automotive_root = automotive_nodes(standards, methods, partial_ids, generic_by_standard)
+    if library is None:
+        automotive_root["label"] += " — unavailable (see Plugins)"
 
     def refresh_library() -> None:
         """Rebuild the tree from the server-owned store; keeps expansion/selection."""
@@ -980,10 +980,10 @@ def profiles_page() -> None:
     def check_partial_coverage() -> None:
         require_read()
         method_id = current_method
-        if method_id not in PARTIAL_METHOD_IDS:
+        if method_id not in partial_ids:
             return
         try:
-            report = assess_partial_coverage(
+            report = library.assess_partial_coverage(
                 str(method_id), _reported_caps(),
                 tmin_c=partial_min.value,
                 tmax_c=partial_max.value,
@@ -1010,7 +1010,7 @@ def profiles_page() -> None:
             return
         units = {"temp": "°C", "minutes": "min", "rate": "°C/min", "count": ""}
         with recipe_grid:
-            for param in recipe_for(method_id).params:
+            for param in library.recipe_for(method_id).params:
                 label = param.label + ("" if param.optional or param.default is not None
                                        else " *")
                 widget = ui.number(
@@ -1034,7 +1034,7 @@ def profiles_page() -> None:
                 "documents before any numeric profile can be defined.")
             coverage_label.set_text("")
             return
-        partial = candidate.id in PARTIAL_METHOD_IDS
+        partial = candidate.id in partial_ids
         parametric = not (candidate.can_make_draft or partial)
         partial_form.set_visibility(partial)
         template_target.set_visibility(not parametric)
@@ -1064,7 +1064,7 @@ def profiles_page() -> None:
         elif partial:
             check_partial_coverage()
         else:
-            recipe = recipe_for(candidate.id)
+            recipe = library.recipe_for(candidate.id)
             coverage_label.set_text(
                 ("GENERIC test-family profile: this standard publishes no numeric schedule, "
                  "so every value is empty — take each one from the controlling document. "
@@ -1082,7 +1082,7 @@ def profiles_page() -> None:
             if method is None:
                 raise ValueError("Select an extracted method first")
             if method.can_make_draft:
-                new = candidate_draft(
+                new = library.candidate_draft(
                     method.id,
                     target_c=template_target.value,
                     dwell_s=template_duration.value,
@@ -1090,9 +1090,9 @@ def profiles_page() -> None:
                     stabilize_s=template_stabilization.value,
                     reach_timeout_s=template_reach.value,
                 )
-            elif method.id in PARTIAL_METHOD_IDS:
+            elif method.id in partial_ids:
                 # Every setpoint is shown; Run refuses steps outside chamber limits.
-                new = partial_candidate_draft(
+                new = library.partial_candidate_draft(
                     method.id, _reported_caps(),
                     tmin_c=partial_min.value,
                     tmax_c=partial_max.value,
@@ -1103,7 +1103,7 @@ def profiles_page() -> None:
                     keep_unsupported=True,
                 )
             else:
-                new = parametric_draft(
+                new = library.parametric_draft(
                     method.id,
                     {key: widget.value for key, widget in recipe_inputs.items()},
                     tolerance_c=template_tolerance.value,

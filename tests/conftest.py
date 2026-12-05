@@ -24,6 +24,11 @@ _ISOLATED_HOME = tempfile.mkdtemp(prefix="chamber-web-test-home-")
 # device lock so they can never run concurrently with a live HIL server.
 REAL_HOME = str(Path.home())
 
+import _hil_real_home  # noqa: E402  (tests/ is on sys.path for conftest imports)
+
+# Hardware tests verify the operator PIN against the REAL home (see module).
+_hil_real_home.REAL_HOME = REAL_HOME
+
 
 def _default_playwright_browsers() -> str:
     """Playwright's default browser cache, resolved against the REAL home."""

@@ -19,13 +19,14 @@ configure_nicegui_storage()
 
 from nicegui import app, ui  # noqa: E402
 
-from .adapters.votsch import discover_votsch_chambers
 from .domain.chamber import ChamberSafetyError
 from .hil.lab_mode import LabMode
 from .hil.supervised_profile import SupervisedProfileRuntime
 from .pages.chambers import (
     register_chambers_page, render_chamber_selector, watch_chamber_runtime,
 )
+from .libraries.registry import default_library_registry
+from .pages.plugins import register_plugins_page
 from .composition.chamber_registry import ChamberRegistry
 from .composition.chamber_runtime import ChamberRuntime
 from .composition.group_runs import GroupRunService
@@ -235,6 +236,8 @@ def _server_navigation_context() -> NavigationContext:
     # authorized to control a chamber. Viewers do not see or enter this page.
     if actor is not None and actor.role in (Role.ADMIN, Role.OPERATOR):
         routes.add("/admin")
+    if actor is not None and actor.role is Role.ADMIN:
+        routes.add("/plugins")
     return NavigationContext(
         authenticated=actor is not None,
         role=actor.role.value if actor else None,
@@ -264,7 +267,7 @@ register_pages(
     history_reader=RunStoreReader(_run_journal_store),
     event_reader=RunStoreReader(_run_journal_store),
     run_exporter=RunExportService(_run_journal_store, get_security),
-    discovery_provider=lambda network: discover_votsch_chambers(network),
+    discovery_provider=lambda network: chamber_registry().adapters.discover(network),
 )
 def _editor_for(chamber_id: str):
     from .pages.profiles import get_profile_editor_service
@@ -274,7 +277,10 @@ def _editor_for(chamber_id: str):
 register_chambers_page(registry_provider=chamber_registry, selected_id=selected_chamber_id,
                        select=select_chamber, dashboard_provider=get_dashboard_service,
                        groups_provider=group_runs, editor_provider=_editor_for,
-                       discovery_provider=lambda network: discover_votsch_chambers(network))
+                       discovery_provider=lambda network: chamber_registry().adapters.discover(network))
+register_plugins_page(registry_provider=chamber_registry,
+                      dashboard_provider=get_dashboard_service,
+                      library_provider=default_library_registry)
 install_header_extension(
     lambda: render_chamber_selector(chamber_registry, selected_chamber_id, select_chamber))
 
@@ -430,7 +436,7 @@ def dashboard() -> None:
                             "● SIMULATION · UNKNOWN" if _rt.hil is None else "● PHYSICAL HIL · UNKNOWN"
                         ).classes("demo-status")
                         backend_id_label = ui.label(
-                            f"Backend: {'fake' if _rt.hil is None else 'votsch'} · {service.chamber_id}"
+                            f"Backend: {_rt.config.backend_id} · {service.chamber_id}"
                         ).classes("text-xs text-grey-4")
                         clock_label = ui.label("").classes("text-xs text-grey-4")
                     ui.button("Sign out", icon="logout", on_click=logout).props("flat dense")
@@ -625,6 +631,7 @@ def dashboard() -> None:
         chamber_details = project_chamber_identity(
             view, configured_address=_rt.hil.address if _rt.hil is not None else None,
             expected_serial=_rt.hil.expected_serial if _rt.hil is not None else None,
+            physical_backend_id=_rt.config.backend_id,
         )
         chamber_name_label.set_text(chamber_details.chamber)
         chamber_ip_label.set_text(chamber_details.ip_address)
