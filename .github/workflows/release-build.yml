@@ -108,6 +108,46 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Frozen server self-test failed" }
           (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() + "  $name.zip" |
             Out-File -Encoding ascii "$env:RUNNER_TEMP/release/$name.zip.sha256"
+          "RELEASE_BUNDLE=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Smoke test the frozen server and its data backup (isolated data)
+        shell: pwsh
+        run: |
+          # Runs the exact artifact: no source checkout on PYTHONPATH, fresh
+          # data directories, loopback only, simulator (nothing configured).
+          $data = "$env:RUNNER_TEMP/smoke-data"
+          $env:CHAMBER_SECURITY_DIR = "$data/security"
+          $env:CHAMBER_PROFILE_DB = "$data/profiles/profiles.sqlite3"
+          $env:CHAMBER_RUN_JOURNAL_DIR = "$data/runs"
+          $env:CHAMBER_PORT = "18791"
+          $server = "$env:RELEASE_BUNDLE/server/ClimateChamberServer.exe"
+          $log = "$env:RUNNER_TEMP/smoke-server.log"
+          $proc = Start-Process -FilePath $server -ArgumentList @("--port", "18791") `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(120)
+            $page = $null
+            while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+              try {
+                $page = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://127.0.0.1:18791/login"
+                if ($page.StatusCode -eq 200) { break }
+              } catch { Start-Sleep -Seconds 2 }
+            }
+            if ($proc.HasExited) { Get-Content $log, "$log.err" -ErrorAction SilentlyContinue; throw "Frozen server exited early ($($proc.ExitCode))" }
+            if ($null -eq $page -or $page.StatusCode -ne 200) { Get-Content $log, "$log.err" -ErrorAction SilentlyContinue; throw "Login page not served within 120 s" }
+            if ($page.Content -notmatch "Climate Chamber") { throw "Login page does not look like the application" }
+            Write-Host "Frozen server served /login (HTTP $($page.StatusCode))."
+          }
+          finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(30000) | Out-Null }
+          }
+          if (-not (Test-Path "$data/security/security.sqlite3")) { throw "Server did not create its security database" }
+          $env:CHAMBER_UNATTENDED_MAINTENANCE = "1"
+          & $server --backup-data "$env:RUNNER_TEMP/smoke-backup"
+          if ($LASTEXITCODE -ne 0) { throw "Frozen --backup-data failed" }
+          & $server --verify-data "$env:RUNNER_TEMP/smoke-backup"
+          if ($LASTEXITCODE -ne 0) { throw "Frozen --verify-data failed" }
+          if (Test-Path "$env:RUNNER_TEMP/smoke-backup/security/backup_signing_key") { throw "Backup contains a secret key" }
+          Write-Host "Frozen server start, data creation, backup and verification passed."
       - name: Upload UNSIGNED bundle (not a certified release)
         uses: actions/upload-artifact@v4
         with:
