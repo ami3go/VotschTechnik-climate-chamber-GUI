@@ -64,6 +64,9 @@ def check_assets(entries: dict[str, str]) -> None:
         raise ValueError("Lucide ISC license missing from offline bundle")
     if not any(path.endswith("chamber_web/assets/lucide/factory.svg") for path in entries):
         raise ValueError("Vendored Lucide SVG assets missing from offline bundle")
+    # Every GUI icon is a reference into this sprite; without it no icon renders.
+    if not any(path.endswith("chamber_web/assets/lucide/sprite.svg") for path in entries):
+        raise ValueError("Lucide icon sprite missing from offline bundle")
 
 
 def write_supply_chain_reports(bundle: Path, *, installed: list[dict[str, str]],

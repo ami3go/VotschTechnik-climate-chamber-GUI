@@ -23,18 +23,35 @@ Google Fonts, Material Icons font or network dependency is used.
 `chamber_web/icons.py` is the single icon registry and compatibility layer.
 
 - `lucide_icon(name)` validates a legacy semantic key or a pinned Lucide
-  filename against an explicit allowlist and returns a Quasar `img:` source
-  under `/_lucide/`.
-- `register_lucide_assets(app)` mounts the vendored directory through
-  NiceGUI's `app.add_static_files` exactly once.
+  filename against an explicit allowlist and returns a Quasar `svguse:`
+  reference into one sprite, `/_lucide/sprite.svg#<name>|0 0 24 24`.
+- `register_lucide_assets(app)` mounts the vendored directory (the individual
+  SVGs and the sprite) through NiceGUI's `app.add_static_files` exactly once.
 - `ui.icon`, `ui.button` and `ui.dropdown_button` receive validated local
-  image sources. This preserves existing NiceGUI/Quasar button behavior and
+  icon references. This preserves existing NiceGUI/Quasar button behavior and
   styling while replacing the glyph renderer.
 - The profile tree continues to use its existing `q-icon` slot, but its node
-  data now contains validated local Lucide image sources. Node icon values are
+  data now contains validated local Lucide references. Node icon values are
   produced by the same registry, not interpolated from browser-supplied data.
 - Quasar's `.q-icon` wrapper remains intentionally used for layout and sizing;
   it no longer relies on Material font glyphs.
+
+### Why a sprite and not `img:` files
+
+An icon loaded as `<img src="x.svg">` cannot see the page's text colour, so
+its `stroke="currentColor"` falls back to **black**. That made the sidebar and
+top-bar icons nearly invisible on the dark background (1.7–2.4:1 contrast),
+turned coloured status icons (for example the red "no chamber online" icon)
+black, and made icons on filled buttons black instead of white. An `svguse:`
+icon is inline SVG, so `currentColor` inherits the surrounding text colour and
+every icon follows the sidebar, button, status and `color=` styling, as the
+Material font icons did.
+
+`chamber_web/assets/lucide/sprite.svg` is **generated** from the vendored SVGs
+by `scripts/build_lucide_sprite.py`; do not edit it. After changing an icon or
+the allowlist, run `python scripts/build_lucide_sprite.py`. The test suite
+fails (`--check`) if the committed sprite is stale, if a symbol uses a literal
+colour, or if any `img:` icon source appears in `chamber_web/`.
 
 The Windows freezer already collects package data for `chamber_web`. The
 offline bundle manifest now additionally requires the Lucide ISC license and

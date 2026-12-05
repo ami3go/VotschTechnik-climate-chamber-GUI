@@ -257,8 +257,38 @@ def test_browser_revoked_session_cannot_reenter_protected_page(live_app):
 
 
 
-def test_browser_lucide_assets_load_locally_on_desktop_and_mobile(live_app):
-    """Exercise the actual QIcon img: renderer and capture responsive evidence."""
+_SPRITE_ICONS = 'svg use[*|href^="/_lucide/sprite.svg#"]'
+
+# Painted colour of an element, measured from a real screenshot: the pixel
+# furthest from the corner (background) colour.
+_PAINTED_COLOUR = """async (png) => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + png;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width; canvas.height = image.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    const bg = [data[0], data[1], data[2]];
+    let best = bg, bestDistance = -1;
+    for (let i = 0; i < data.length; i += 4) {
+        const d = Math.abs(data[i] - bg[0]) + Math.abs(data[i+1] - bg[1]) + Math.abs(data[i+2] - bg[2]);
+        if (d > bestDistance) { bestDistance = d; best = [data[i], data[i+1], data[i+2]]; }
+    }
+    return best;
+}"""
+
+
+def test_browser_lucide_icons_render_inline_and_follow_the_text_colour(live_app):
+    """Icons are an inline SVG sprite, so they inherit the surrounding text colour.
+
+    As <img> files they painted black: nearly invisible on the dark sidebar, and
+    black on filled buttons and coloured status icons. This measures the colour
+    that is actually painted next to the button's own text colour.
+    """
+    import base64
+
     artifact_dir = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "lucide-icon-smoke"
     artifact_dir.mkdir(parents=True, exist_ok=True)
 
@@ -272,30 +302,56 @@ def test_browser_lucide_assets_load_locally_on_desktop_and_mobile(live_app):
             for route in ("/", "/chambers", "/profiles", "/plugins"):
                 page.goto(URL + route, wait_until="domcontentloaded")
                 page.wait_for_function(
-                    """() => {
-                        const icons = Array.from(document.querySelectorAll('img[src^="/_lucide/"]'));
-                        return icons.length > 0 && icons.every(icon => icon.complete && icon.naturalWidth > 0);
-                    }""",
+                    f"""() => {{
+                        // Icons inside collapsed tree nodes or closed panels have no
+                        // box; the visible ones must render at a real size.
+                        const icons = Array.from(document.querySelectorAll('{_SPRITE_ICONS}'));
+                        return icons.length > 0 && icons.some(use => {{
+                            const box = use.ownerSVGElement.getBoundingClientRect();
+                            return box.width > 0 && box.height > 0;
+                        }});
+                    }}""",
                     timeout=15000,
                 )
-                assert page.locator('img[src^="/_lucide/"]').count() > 0, route
+                # No icon may be an <img>: that cannot inherit the text colour.
+                assert page.locator('img[src*="/_lucide/"]').count() == 0, route
+                # Every referenced symbol exists in the served sprite.
+                missing = page.evaluate(
+                    """async () => {
+                        const ids = new Set(Array.from(document.querySelectorAll('svg use'))
+                            .map(use => use.href.baseVal).filter(h => h.startsWith('/_lucide/sprite.svg#'))
+                            .map(h => h.split('#')[1]));
+                        const text = await (await fetch('/_lucide/sprite.svg')).text();
+                        const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+                        return Array.from(ids).filter(id => !doc.getElementById(id));
+                    }"""
+                )
+                assert missing == [], (route, missing)
 
             page.goto(URL + "/", wait_until="domcontentloaded")
+            page.wait_for_selector(".sidebar .q-btn .q-icon svg use", timeout=15000)
+            # An inactive navigation button: icon and label share the label colour
+            # on the dark sidebar (it was black before).
+            nav = page.locator(".sidebar .q-btn:not(.nav-active)").first
+            expected = page.evaluate(
+                "el => getComputedStyle(el).color.match(/\\d+/g).slice(0, 3).map(Number)",
+                nav.element_handle())
+            png = base64.b64encode(nav.locator(".q-icon").screenshot()).decode()
+            painted = page.evaluate(_PAINTED_COLOUR, png)
+            assert all(abs(a - b) <= 24 for a, b in zip(painted, expected)), (painted, expected)
+            assert max(painted) > 120, f"sidebar icon is not visible on the dark background: {painted}"
+
             for width, height, label in (
                 (1440, 900, "desktop"),
                 (390, 844, "mobile"),
             ):
                 page.set_viewport_size({"width": width, "height": height})
                 page.wait_for_function(
-                    """() => {
-                        const visible = Array.from(document.querySelectorAll('img[src^="/_lucide/"]'))
-                            .filter(icon => icon.getBoundingClientRect().width > 0);
-                        return visible.length > 0 && visible.every(icon => {
-                            const rect = icon.getBoundingClientRect();
-                            return icon.complete && icon.naturalWidth > 0 &&
-                                   rect.width > 0 && rect.height > 0;
-                        });
-                    }""",
+                    f"""() => {{
+                        const visible = Array.from(document.querySelectorAll('{_SPRITE_ICONS}'))
+                            .filter(use => use.ownerSVGElement.getBoundingClientRect().width > 0);
+                        return visible.length > 0;
+                    }}""",
                     timeout=10000,
                 )
                 page.screenshot(
