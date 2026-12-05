@@ -75,7 +75,7 @@ def test_all_nicegui_icon_call_sites_use_the_central_renderer() -> None:
     for relative in modules:
         source = (root / relative).read_text(encoding="utf-8")
         assert not re.search(r"ui\.icon\(\s*(?!lucide_icon\()", source), relative
-        assert not re.search(r"\bicon\s*=\s*['\"]", source), relative
+        assert not re.search(r"\bicon\s*=\s*(?!lucide_icon\()", source), relative
 
 
 def test_profile_tree_nodes_use_local_lucide_urls() -> None:
