@@ -74,7 +74,11 @@ def test_out_of_envelope_target_never_written(stack, evidence):
 
 
 def test_command_without_operator_lease_refused(stack):
-    # A command without the operator lease must be refused before any I/O.
+    # A command from someone who does not hold the lease must be refused
+    # before any I/O. The lease must be HELD by the operator first: with a
+    # free lease, Start claims it and starts the chamber (#69), so the old
+    # form of this test energized the real chamber.
+    assert stack.send(stack.operator, "claim").state is ManualState.CONFIRMED
     outcome = stack.send(stack.admin, "start")
     assert outcome.state is not ManualState.CONFIRMED
     assert stack.view().dashboard.operation_state is OperationState.STOPPED
