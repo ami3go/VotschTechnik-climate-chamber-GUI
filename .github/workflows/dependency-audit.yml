@@ -1,0 +1,49 @@
+name: Dependency vulnerability audit (shipped runtime closure)
+
+# Audits exactly the packages shipped in the Windows bundle
+# (requirements-w02-runtime.lock) against the PyPI / OSV advisory data.
+# Accepted, assessed advisories live in security-audit/accepted-vulnerabilities.txt;
+# any other known vulnerability fails. The pinned Vötsch driver is not on PyPI
+# and cannot be audited this way (reported as skipped).
+
+on:
+  pull_request:
+    paths:
+      - 'requirements-w02-runtime.lock'
+      - 'requirements-web.txt'
+      - 'requirements-hardware.txt'
+      - 'security-audit/**'
+      - '.github/workflows/dependency-audit.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'requirements-w02-runtime.lock'
+      - 'security-audit/**'
+  schedule:
+    - cron: '17 5 * * 1'  # weekly: new advisories appear without code changes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: pip-audit of the runtime closure
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit
+        run: python -m pip install --disable-pip-version-check pip-audit==2.10.1
+      - name: Audit requirements-w02-runtime.lock
+        run: |
+          ignore=()
+          while read -r id; do
+            [ -n "$id" ] && ignore+=(--ignore-vuln "$id")
+          done < <(grep -v '^\s*#' security-audit/accepted-vulnerabilities.txt | sed 's/#.*//' | tr -d ' \r')
+          echo "Accepted advisories: ${ignore[*]:-none}"
+          pip-audit -r requirements-w02-runtime.lock --no-deps --disable-pip \
+            --progress-spinner off --desc on "${ignore[@]}"
