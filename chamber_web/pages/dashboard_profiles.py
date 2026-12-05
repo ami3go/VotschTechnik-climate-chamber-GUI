@@ -10,6 +10,8 @@ import asyncio
 
 from nicegui import ui
 
+from chamber_web.icons import lucide_icon
+
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -341,7 +343,7 @@ def _build():
                 on_change=lambda event: selection_changed(event.value),
             ).props("outlined dense").classes("control-field")
             reload_button = ui.button(
-                icon="refresh",
+                icon=lucide_icon("refresh"),
                 on_click=lambda: (refresh_library(),
                                   selection_changed(profile_select.value)),
             ).props('flat round dense aria-label="Reload saved profiles"').tooltip(
@@ -349,20 +351,20 @@ def _build():
         library_info = ui.label("").classes("text-xs text-grey-7")
         with ui.row().classes("control-row wrap run-buttons"):
             run_button = ui.button(
-                "Run Profile", icon="play_arrow",
+                "Run Profile", icon=lucide_icon("play_arrow"),
                 on_click=lambda: run_action("start"),
             ).props("unelevated color=primary no-caps").classes(
                 "control-button").disable()
             pause_button = ui.button(
-                "Pause", icon="pause",
+                "Pause", icon=lucide_icon("pause"),
                 on_click=lambda: run_action("pause"),
             ).props("outline no-caps").classes("control-button").disable()
             resume_button = ui.button(
-                "Resume", icon="play_circle",
+                "Resume", icon=lucide_icon("play_circle"),
                 on_click=lambda: run_action("resume"),
             ).props("outline no-caps").classes("control-button").disable()
             stop_button = ui.button(
-                "Stop Run", icon="stop",
+                "Stop Run", icon=lucide_icon("stop"),
                 on_click=lambda: run_action("stop"),
             ).props("unelevated color=deep-orange no-caps").classes(
                 "control-button").disable()
@@ -375,7 +377,7 @@ def _build():
         nonlocal step_label, progress, progress_label, active_name
         with ui.row().classes("panel-head"):
             with ui.row().classes("items-center gap-2"):
-                ui.icon("description", color="blue-grey-10").classes("text-2xl")
+                ui.icon(lucide_icon("description"), color="blue-grey-10").props('aria-hidden="true"').classes("text-2xl")
                 ui.label("Active Profile").classes("panel-heading")
             with ui.row().classes("items-center gap-2"):
                 step_label = ui.label("Step —").classes("text-xs")

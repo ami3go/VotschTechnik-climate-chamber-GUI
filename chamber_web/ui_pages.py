@@ -10,6 +10,8 @@ from typing import Callable
 
 from nicegui import ui
 
+from chamber_web.icons import lucide_icon
+
 from chamber_web import __version__
 from chamber_web.security.nicegui import active_tokens, require_authenticated_page
 
@@ -93,7 +95,7 @@ def render_navigation(active: str, *, context: NavigationContext | None = None) 
     for icon, title, destination in NAV_ITEMS:
         if destination not in allowed:
             continue
-        with ui.button(icon=icon, on_click=lambda url=destination: ui.navigate.to(url)).props(
+        with ui.button(icon=lucide_icon(icon), on_click=lambda url=destination: ui.navigate.to(url)).props(
             f'flat no-caps align=left aria-label="{title}" title="{title}"'
         ).classes("nav-active" if destination == active else ""):
             ui.label(title).classes("nav-text")
@@ -173,11 +175,11 @@ def page_frame(active: str, service, *, title: str):
 
 def _status_panel(page, *, empty_text: str):
     if not page.available:
-        ui.icon("cloud_off", size="2em", color="orange-9")
+        ui.icon(lucide_icon("cloud_off"), size="2em", color="orange-9").props('aria-hidden="true"')
         ui.label(page.detail or empty_text).classes("text-orange-9")
         ui.label("No run or event records have been fabricated.").classes("text-xs text-grey-7")
     elif not page.records:
-        ui.icon("inbox", size="2em", color="blue-grey-6")
+        ui.icon(lucide_icon("inbox"), size="2em", color="blue-grey-6").props('aria-hidden="true"')
         ui.label(empty_text).classes("text-grey-7")
 
 
@@ -243,7 +245,7 @@ def register_pages(
                     with status:
                         _status_panel(page, empty_text="No recorded runs match this search.")
                     table.update_rows(rows)
-                ui.button("Search", icon="search", on_click=reload).props("outline no-caps")
+                ui.button("Search", icon=lucide_icon("search"), on_click=reload).props("outline no-caps")
                 ui.separator()
                 ui.label("Verified run evidence").classes("text-subtitle2")
                 ui.label(
@@ -282,7 +284,7 @@ def register_pages(
                         )
 
                     ui.button(
-                        "Download verified evidence", icon="download",
+                        "Download verified evidence", icon=lucide_icon("download"),
                         on_click=download_evidence,
                     ).props("outline no-caps")
                 await reload()
@@ -302,7 +304,7 @@ def register_pages(
                                          value="ALL", label="Severity").props("outlined dense")
                     search = ui.input(label="Filter recorded messages").props(
                         "outlined dense clearable").classes("min-w-48")
-                    ui.button("Apply filters", icon="filter_list",
+                    ui.button("Apply filters", icon=lucide_icon("filter_list"),
                               on_click=lambda: reload()).props("outline no-caps")
                 status = ui.column().classes("gap-1")
                 table = ui.table(columns=[
@@ -340,7 +342,7 @@ def register_pages(
                     with status:
                         _status_panel(page, empty_text="No recorded events match the filters.")
                     table.update_rows(rows)
-                ui.button("Apply filters", icon="filter_list",
+                ui.button("Apply filters", icon=lucide_icon("filter_list"),
                           on_click=reload).props("outline no-caps")
                 await reload()
 
