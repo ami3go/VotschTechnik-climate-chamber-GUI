@@ -13,7 +13,7 @@ from chamber_web.adapters.fake import FakeBackend
 from chamber_web.adapters.alternate_stub import AlternateStubBackend
 from chamber_web.adapters.votsch import VotschBackend
 from chamber_web.domain.chamber import (
-    ChamberCapabilities, ChamberSafetyError, ReadingQuality,
+    ChamberCapabilities, ChamberSafetyError, OperationState, ReadingQuality,
 )
 from chamber_web.domain.config import ChamberConfig
 from chamber_web.security.auth import (
@@ -191,6 +191,18 @@ class ManualControlTests(unittest.TestCase):
         self.assertFalse(service.view(self.op2.session, chamber_id).can_start)
         self.assertEqual(self.send(service, self.op2, "start").state,
                          ManualState.REJECTED)
+
+    def test_admin_start_is_refused_while_an_operator_holds_the_lease(self):
+        """Mirror of the hardware test: a command from someone without the
+        lease is refused before any I/O and the chamber stays STOPPED. With a
+        FREE lease, Start would claim it (#69), so the lease must be held."""
+        service, manager, dashboard = self.make_service()
+        chamber_id = service.chamber_id
+        self.assertEqual(self.send(service, self.op, "claim").state, ManualState.CONFIRMED)
+        outcome = self.send(service, self.admin, "start")
+        self.assertNotEqual(outcome.state, ManualState.CONFIRMED)
+        self.assertEqual(manager.status(chamber_id).operation_state, OperationState.STOPPED)
+        self.assertTrue(service.view(self.op.session, chamber_id).owned_by_actor)
 
     def test_owned_verified_manual_stop_rearms_and_retains_lease(self):
         """One operator can START, STOP, START without Admin reconciliation."""
