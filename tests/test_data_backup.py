@@ -120,7 +120,10 @@ class DataBackupTests(unittest.TestCase):
     def test_backup_while_run_journal_is_being_written(self):
         journal = self.run_root / "data" / "runs.sqlite3"
         with closing(sqlite3.connect(journal)) as db:
-            db.execute("CREATE TABLE scratch (n INTEGER)")
+            db.execute("CREATE TABLE scratch (n INTEGER, pad BLOB)")
+            # > 1000 pages, so a stepped copy would need several steps.
+            db.executemany("INSERT INTO scratch VALUES (?, zeroblob(4000))",
+                           ((i,) for i in range(2000)))
             db.commit()
         stop = threading.Event()
         failures: list[BaseException] = []
@@ -130,19 +133,26 @@ class DataBackupTests(unittest.TestCase):
                 n = 0
                 while not stop.is_set():
                     try:
-                        db.execute("INSERT INTO scratch VALUES (?)", (n,))
+                        db.execute("INSERT INTO scratch VALUES (?, NULL)", (n,))
                     except BaseException as exc:  # pragma: no cover
                         failures.append(exc)
                         return
                     n += 1
+                    stop.wait(0.01)  # a profile run appends samples continuously
 
         thread = threading.Thread(target=writer)
         thread.start()
+        backups: list[Path] = []
+        worker = threading.Thread(
+            target=lambda: backups.extend(self.backup(f"live-{i}") for i in range(5)))
         try:
-            backups = [self.backup(f"live-{i}") for i in range(5)]
+            worker.start()
+            worker.join(60)  # bounded: a backup must never hang behind writers
+            self.assertFalse(worker.is_alive(), "backup did not finish while writes continued")
         finally:
             stop.set()
             thread.join()
+        self.assertEqual(len(backups), 5)
         self.assertEqual(failures, [])
         for backup in backups:
             verify_application_backup(self.security_dir, backup)

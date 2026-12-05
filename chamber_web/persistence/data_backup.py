@@ -55,9 +55,14 @@ def _is_sqlite(path: Path) -> bool:
 def _copy_sqlite(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     uri = f"file:{source.resolve().as_posix()}?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as src, closing(
+    with closing(sqlite3.connect(uri, uri=True, timeout=10)) as src, closing(
             sqlite3.connect(destination)) as dest:
-        src.backup(dest, pages=1000, sleep=0.05)
+        # One step (pages=-1): a single read transaction, so the copy is one
+        # consistent snapshot and is guaranteed to terminate. A stepped backup
+        # restarts if another connection commits between steps (possible on a
+        # large journal during a profile run). Writers wait at most for the
+        # copy, well inside their 10 s busy timeout for realistic sizes.
+        src.backup(dest, pages=-1)
     with closing(sqlite3.connect(f"file:{destination.as_posix()}?mode=ro",
                                  uri=True)) as check:
         if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
