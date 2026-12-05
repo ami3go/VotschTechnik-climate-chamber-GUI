@@ -321,6 +321,13 @@ _TREE_HEADER = r'''
 def profiles_page() -> None:
     if not require_authenticated_page():
         return
+    import importlib
+    chamber_online = getattr(importlib.import_module("chamber_web.main"),
+                             "chamber_online", None)
+    if chamber_online is not None and not chamber_online():
+        # No silent simulator: the Chambers page shows why it is offline.
+        ui.navigate.to("/chambers")
+        return
     try:
         service = get_profile_editor_service()
         execution = get_profile_execution_service()

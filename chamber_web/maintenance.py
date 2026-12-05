@@ -22,6 +22,9 @@ def banner(label: str) -> None:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
+    from chamber_web import __version__
+    parser.add_argument("--version", action="version",
+                        version=f"Climate Chamber {__version__}")
     parser.add_argument("--bootstrap-admin", action="store_true",
                         help="Interactive offline first administrator")
     parser.add_argument("--issue-recovery-token", action="store_true")
