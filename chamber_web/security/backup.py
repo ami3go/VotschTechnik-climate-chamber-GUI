@@ -16,6 +16,8 @@ import secrets
 import sqlite3
 import time
 
+from chamber_web.security.private_dir import ensure_private_directory
+
 
 MAX_BACKUP_BYTES = 512 * 1024 * 1024
 SCHEMA_VERSION = 1
@@ -153,7 +155,7 @@ def stage_security_restore(source_dir: Path, backup: Path, target_dir: Path) -> 
     if target_dir.is_symlink() or (
             target_dir.exists() and any(target_dir.iterdir())):
         raise BackupError("Restore requires a new empty directory")
-    target_dir.mkdir(parents=True, exist_ok=True)
+    ensure_private_directory(target_dir)
     if os.name != "nt":
         target_dir.chmod(0o700)
     destination = target_dir / "security.sqlite3"

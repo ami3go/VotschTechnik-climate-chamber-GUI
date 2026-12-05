@@ -19,6 +19,7 @@ from typing import Callable
 
 from .account_ops import AccountOperations
 from .audit_integrity import AuditLedger
+from chamber_web.security.private_dir import ensure_private_directory
 
 
 class AuthenticationError(Exception):
@@ -140,7 +141,7 @@ class SecurityStore(AccountOperations):
         if not 5 <= client_attempts <= 100:
             raise ValueError("Invalid client throttling policy")
         self.directory = Path(directory or (Path.home() / ".chamber_web" / "security"))
-        self.directory.mkdir(parents=True, exist_ok=True)
+        ensure_private_directory(self.directory)  # Windows: private ACL for a new directory
         if __import__("os").name != "nt":
             self.directory.chmod(0o700)
         self.database = self.directory / "security.sqlite3"

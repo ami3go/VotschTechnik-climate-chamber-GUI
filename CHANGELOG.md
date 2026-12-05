@@ -24,6 +24,12 @@ separately and are never implied by a version number.
   build and verify the unsigned pre-production Windows bundle (#142).
 
 ### Security
+- Windows: a credentials directory the server **creates** (security database,
+  audit/cookie/backup keys, restored or backed-up data) is now private: only the
+  current user, SYSTEM and Administrators. Before, `chmod` had no effect on
+  Windows, so a custom `CHAMBER_SECURITY_DIR` under a folder such as `C:\data`
+  was readable and writable by every signed-in user. An **existing** directory
+  is never changed; a warning is logged when a broad group can access it.
 - Shipped `opentelemetry-api` upgraded 1.45.1 → 1.45.2 in the reviewed W02
   runtime closure (CVE-2026-126360: quadratic-time `traceparent` parsing).
   The dependency audit has no accepted advisories left.
