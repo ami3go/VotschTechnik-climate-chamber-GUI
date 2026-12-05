@@ -135,3 +135,28 @@ def test_decorative_tree_and_standalone_icons_are_hidden_from_accessibility_tree
     assert 'aria-label="Reload saved profiles"' in dashboard
     assert 'aria-label="{title}"' in navigation
     assert "aria-hidden=\"true\"" in profiles
+
+
+
+def test_documented_icon_callsite_inventory_stays_complete() -> None:
+    root = Path(__file__).resolve().parents[1]
+    expected = {
+        "chamber_web/ui_pages.py": (2, 5, 0, 0, 0),
+        "chamber_web/main.py": (3, 16, 0, 0, 0),
+        "chamber_web/pages/chambers.py": (2, 12, 0, 0, 0),
+        "chamber_web/pages/chamber_config.py": (0, 1, 0, 0, 0),
+        "chamber_web/pages/dashboard_profiles.py": (1, 5, 0, 0, 0),
+        "chamber_web/pages/plugins.py": (2, 1, 0, 0, 0),
+        "chamber_web/pages/profiles.py": (1, 26, 6, 0, 1),
+        "chamber_web/pages/profile_tree.py": (0, 0, 0, 7, 0),
+    }
+    for relative, counts in expected.items():
+        source = (root / relative).read_text(encoding="utf-8")
+        actual = (
+            len(re.findall(r"ui\.icon\s*\(", source)),
+            len(re.findall(r"\bicon\s*=", source)),
+            len(re.findall(r"\bicon_button\s*\(", source)),
+            len(re.findall(r'"icon"\s*:', source)),
+            len(re.findall(r"<q-icon", source)),
+        )
+        assert actual == counts, relative
