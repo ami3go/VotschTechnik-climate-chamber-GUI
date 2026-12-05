@@ -29,7 +29,7 @@ This checkpoint supersedes the historical open-state claims in dated tables belo
 
 ## Release-readiness checkpoint — 2026-12-05 (software-only)
 
-Verified on GitHub at `main` `964ac79`. Every PR below passed its exact-head CI (Linux and Windows combined suites) and a local full offline suite under `scripts/h02_watchdog_command.py` before merging. **No physical HIL was run for any of them.**
+Verified on GitHub at `main` `ec68212`. Every PR below passed its exact-head CI (Linux and Windows combined suites) and a local full offline suite under `scripts/h02_watchdog_command.py` before merging. **No physical HIL was run for any of them.**
 
 | PR | Outcome |
 | --- | --- |
@@ -41,6 +41,9 @@ Verified on GitHub at `main` `964ac79`. Every PR below passed its exact-head CI 
 | [#140](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/140) | Signed backup / verify / staged restore of **all** data (`docs/DATA_BACKUP.md`) |
 | [#142](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/142) | Tag-triggered build of the **unsigned** pre-production bundle; fixed the build-revision stamp lookup that failed every bundle installed outside a git checkout |
 | [#141](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/141) | README / pre-production guide match the current chamber behaviour |
+| [#145](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/145) | Hardware lease-refusal test held no lease, so its admin `start` claimed the free lease and **started the real chamber**; the operator now claims first (decision: keep #69 Start-claims-free-lease) |
+| [#144](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/144) | Windows CI: longer thread-join headroom and better watchdog-test diagnostics |
+| [#135](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/135) | Plugins: Vötsch adapter and automotive library load as plugins; admin **Plugins** page. **Changes the physical adapter load path: H01 required before physical use** |
 
 **Owner-accepted decisions (not open items):** new physical chambers use isolated-lab admission without an independent watchdog (#132); physical chambers over LAN allowed by default (#133); factory credentials warn but do not block.
 
@@ -51,7 +54,7 @@ Verified on GitHub at `main` `964ac79`. Every PR below passed its exact-head CI 
 - W02 publisher key ceremony and signing, Authenticode, licence approval of the SBOM.
 - Clean disconnected Windows 10/11 install, power loss, backup/restore drill.
 - Independent G08 security review and site LAN approval.
-- Branch protection on `main` (owner setting); open plugin PR [#135](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/135) awaits a decision on the lease-claim test.
+- Branch protection on `main` (owner setting).
 - Windows CI has intermittent, unrelated failures (watchdog-subprocess timing, SQLite/file locks), resolved by rerun so far; not yet root-caused.
 - Signed R01 GO decision. **R01: NO-GO.**
 
