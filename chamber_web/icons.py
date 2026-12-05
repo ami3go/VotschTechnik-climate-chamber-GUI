@@ -91,9 +91,9 @@ ICON_ALIASES: dict[str, str] = {
 LUCIDE_ICON_FILES = frozenset({
     "arrow-down", "arrow-left-right", "arrow-right", "arrow-up",
     "badge-check", "ban", "book-open", "chart-line", "circle-check",
-    "circle-exclamation-point", "circle-play", "circle-question-mark",
+    "circle-exclamation-point", "circle-play", "circle-question-mark", "clipboard-check",
     "circle-x", "clock-arrow-up", "cloud-off", "compass", "copy",
-    "database", "download", "external-link", "factory", "file-pen",
+    "database", "download", "external-link", "eye", "factory", "file-pen",
     "file-text", "flask-conical", "folder", "folder-input", "folder-plus",
     "folder-tree", "folder-x", "funnel", "inbox", "key-round",
     "layout-dashboard", "list", "lock", "lock-open", "log-out", "network",
