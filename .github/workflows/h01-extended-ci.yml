@@ -98,6 +98,7 @@ jobs:
       - name: Existing NiceGUI integration regression
         run: python -m pytest -q tests/test_web_ui.py tests/test_web_profiles_ui.py
       - name: Real Chromium browser/server lifecycle
+        timeout-minutes: 12
         run: python -m pytest -v -s tests/test_h01_browser_e2e.py --junitxml=h01-browser-junit.xml
       - name: Publish browser test report
         if: always()
@@ -107,6 +108,7 @@ jobs:
           path: h01-browser-junit.xml
           if-no-files-found: ignore
       - name: Publish Lucide responsive screenshots
+        timeout-minutes: 2
         if: always()
         uses: actions/upload-artifact@v4
         with:

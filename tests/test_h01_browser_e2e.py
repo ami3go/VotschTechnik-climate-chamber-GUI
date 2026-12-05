@@ -287,13 +287,15 @@ def test_browser_lucide_assets_load_locally_on_desktop_and_mobile(live_app):
             ):
                 page.set_viewport_size({"width": width, "height": height})
                 page.wait_for_function(
-                    """() => Array.from(document.querySelectorAll('img[src^="/_lucide/"]'))
-                        .filter(icon => icon.getBoundingClientRect().width > 0)
-                        .every(icon => {
+                    """() => {
+                        const visible = Array.from(document.querySelectorAll('img[src^="/_lucide/"]'))
+                            .filter(icon => icon.getBoundingClientRect().width > 0);
+                        return visible.length > 0 && visible.every(icon => {
                             const rect = icon.getBoundingClientRect();
                             return icon.complete && icon.naturalWidth > 0 &&
                                    rect.width > 0 && rect.height > 0;
-                        })""",
+                        });
+                    }""",
                     timeout=10000,
                 )
                 page.screenshot(
