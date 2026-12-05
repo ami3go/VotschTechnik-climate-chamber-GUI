@@ -27,6 +27,34 @@ This checkpoint supersedes the historical open-state claims in dated tables belo
 | --- | --- | --- |
 | MC-01…MC-07 [plan](MULTI_CHAMBER_RUNTIME_PLAN.md): concurrent multi-chamber control, live add/remove from the **Chambers** page, pluggable driver adapters ([guide](CHAMBER_DRIVER_ADAPTERS.md)) | Implemented on branch `feat/multi-chamber-runtime`; simulation and mocked-hardware tests only | **Policy change for review:** an administrator can add a physical chamber while the server runs (same validation, password re-authentication, audit). Every physical chamber still needs its own H01 qualification (#112). Multi-chamber physical HIL NOT RUN |
 
+## Release-readiness checkpoint — 2026-12-05 (software-only)
+
+Verified on GitHub at `main` `964ac79`. Every PR below passed its exact-head CI (Linux and Windows combined suites) and a local full offline suite under `scripts/h02_watchdog_command.py` before merging. **No physical HIL was run for any of them.**
+
+| PR | Outcome |
+| --- | --- |
+| [#136](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/136) | Admin **Reconnect** for a broken chamber connection (new single-use controller; never claims STOPPED without fresh readback) |
+| [#137](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/137) | An unreachable configured chamber is shown **OFFLINE**; the simulator is never substituted (only created on a fresh install) |
+| [#138](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/138) | Controller race fixed: a status poll between START verification and its caller latched UNKNOWN and failed a good START while the chamber ran |
+| [#124](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/124) | `hil_soak.py` long soaks: session renewal, retried verified final STOP, serial check, never PASSED with unverified final state |
+| [#139](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/139) | Application version `1.0.0rc1` (`chamber_web.__version__`), `--version`, `CHANGELOG.md` |
+| [#140](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/140) | Signed backup / verify / staged restore of **all** data (`docs/DATA_BACKUP.md`) |
+| [#142](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/142) | Tag-triggered build of the **unsigned** pre-production bundle; fixed the build-revision stamp lookup that failed every bundle installed outside a git checkout |
+| [#141](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/141) | README / pre-production guide match the current chamber behaviour |
+
+**Owner-accepted decisions (not open items):** new physical chambers use isolated-lab admission without an independent watchdog (#132); physical chambers over LAN allowed by default (#133); factory credentials warn but do not block.
+
+**Still open (cannot be closed from CI):**
+
+- Physical H01 ([#112](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/issues/112)) on the release candidate, for each chamber, with the operator-issued 24 h PIN. Include repeated Start/STOP with the dashboard open (re-check of #138) and a network drop with Reconnect (#136).
+- Long physical soak with the fixed `hil_soak.py`; multi-chamber physical HIL.
+- W02 publisher key ceremony and signing, Authenticode, licence approval of the SBOM.
+- Clean disconnected Windows 10/11 install, power loss, backup/restore drill.
+- Independent G08 security review and site LAN approval.
+- Branch protection on `main` (owner setting); open plugin PR [#135](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/135) awaits a decision on the lease-claim test.
+- Windows CI has intermittent, unrelated failures (watchdog-subprocess timing, SQLite/file locks), resolved by rerun so far; not yet root-caused.
+- Signed R01 GO decision. **R01: NO-GO.**
+
 ## 0. Architectural contract and scope
 
 - Application: NiceGUI web GUI in [Chamber GUI](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI), for one Vötsch chamber. All physical instrument communication remains **exclusively through** [Vötsch Python driver](https://github.com/ami3go/VotschTechnik-climate-chamber-Python), via the existing backend adapter and server-owned G04 services. No GUI-side vendor-protocol shortcuts.
