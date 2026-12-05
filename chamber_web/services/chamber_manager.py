@@ -63,6 +63,11 @@ class ChamberManager:
         self._check_id(chamber_id)
         return self._controller.status(chamber_id)
 
+    def latest_status(self, chamber_id: str):
+        """Last verified reading without device I/O (see ChamberController)."""
+        self._check_id(chamber_id)
+        return self._controller.latest_status(chamber_id)
+
     def health(self, chamber_id: str) -> ControllerHealth:
         self._check_id(chamber_id)
         return self._controller.health

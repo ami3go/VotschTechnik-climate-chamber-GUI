@@ -631,6 +631,17 @@ class ChamberController:
                 ReadingQuality.ERROR, None,
             )
 
+    def latest_status(self, chamber_id: str) -> ChamberSnapshot | None:
+        """Last verified reading, with NO device I/O; None before any reading.
+
+        For liveness paths (the H02/operational watchdog heartbeat) that must
+        never wait in the device queue. Callers judge freshness from
+        ``sampled_at_utc``; a stale reading is never presented as fresh.
+        """
+        self._check_id(chamber_id)
+        with self._state_lock:
+            return self._last_snapshot
+
     def start_polling(self, chamber_id: str, *, interval_s: float = 2.0) -> None:
         self._check_id(chamber_id)
         if not math.isfinite(interval_s) or not 0.1 <= interval_s <= 3600:

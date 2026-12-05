@@ -332,7 +332,16 @@ class ProfileExecutionService:
             raise ChamberSafetyError("No supervised physical operating context")
         state = runner.supervision_state()
         health = self._manager.health(self._chamber_id)
-        status = self._manager.status(self._chamber_id)
+        # No device I/O here: this runs on the watchdog heartbeat thread, and a
+        # read queued behind a slow command delayed heartbeats past
+        # supervisor_heartbeat_s ("Supervisor heartbeat lost", aborting a good
+        # run). The runner and dashboard keep the reading fresh; its age is
+        # computed below from sampled_at_utc, so a stale reading still faults.
+        latest = getattr(self._manager, "latest_status", None)
+        status = (latest(self._chamber_id) if latest is not None
+                  else self._manager.status(self._chamber_id))
+        if status is None:
+            raise ChamberSafetyError("No verified chamber reading for supervision yet")
         sampled = getattr(status, "sampled_at_utc", None)
         age = None
         if sampled is not None and getattr(sampled, "tzinfo", None) is not None:

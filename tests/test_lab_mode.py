@@ -9,6 +9,7 @@ import json
 import time
 import unittest
 from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -503,6 +504,44 @@ class OperationalProfileRunTests(unittest.TestCase):
         self.assertTrue(fields["owner_ok"])
         self.assertEqual(stack.drain(), RunState.COMPLETED)
         self.assertFalse(stack.driver.is_running)
+
+    def test_watchdog_heartbeat_state_never_waits_for_device_io(self):
+        """Regression (flaky 'Supervisor heartbeat lost' on Windows CI): the
+        heartbeat state provider made a live device read that queued behind
+        profile commands and delayed heartbeats past supervisor_heartbeat_s."""
+        class StubSupervisor:
+            def __init__(self):
+                self.armed = []
+
+            def alive(self):
+                return True
+
+            def arm_run(self, **kwargs):
+                self.armed.append(kwargs)
+
+        host = StubSupervisor()
+        stack = self.stack(lab=LabMode(independent_watchdog=True),
+                           operational_supervisor=lambda: host)
+        stack.start(stack.profile({"target": 25, "dwell": 30}))
+        stack.service.runner.advance()
+        provider = host.armed[0]["state_provider"]
+
+        def blocked_read(*_args, **_kwargs):
+            raise AssertionError("heartbeat performed device I/O")
+
+        with patch.object(stack.manager, "status", side_effect=blocked_read):
+            fields = provider()
+        self.assertTrue(fields["temp_ok"])
+        self.assertIsNotNone(fields["telemetry_age_s"])
+        self.assertGreaterEqual(fields["telemetry_age_s"], 0)
+        # Staleness is still reported, never hidden by the cached reading.
+        latest = stack.manager.latest_status(stack.chamber_id)
+        stale = replace(latest, sampled_at_utc=latest.sampled_at_utc - timedelta(seconds=60))
+        with patch.object(stack.manager, "latest_status", return_value=stale):
+            self.assertGreaterEqual(provider()["telemetry_age_s"], 59)
+            self.assertFalse(provider()["stop_verified"])
+        stack.service.cancel(stack.operator.session, stack.operator.csrf)
+        stack.drain()
 
     def test_real_independent_watchdog_process_supervises_mock_chamber(self):
         """Real watchdog subprocess, simulated VT4011 only; no HIL PIN or I/O."""
