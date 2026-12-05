@@ -200,3 +200,27 @@ def test_no_icon_uses_the_img_scheme_which_cannot_inherit_text_colour() -> None:
         if re.search(r"""["']img:""", line)
     ]
     assert offenders == []
+
+
+def test_sprite_freshness_check_ignores_line_endings(tmp_path, monkeypatch) -> None:
+    """Windows checks files out with CRLF; that must not make the sprite look stale
+    (it did on CI before .gitattributes pinned these files to LF)."""
+    from scripts import build_lucide_sprite
+    crlf = tmp_path / "sprite.svg"
+    crlf.write_bytes(build_lucide_sprite.build().replace("\n", "\r\n").encode("utf-8"))
+    monkeypatch.setattr(build_lucide_sprite, "SPRITE", crlf)
+    assert build_lucide_sprite.main(["--check"]) == 0
+    crlf.write_bytes(crlf.read_bytes().replace(b"stroke-width", b"stroke-width "))
+    assert build_lucide_sprite.main(["--check"]) == 1  # real drift is still caught
+
+
+def test_vendored_icons_and_sprite_are_pinned_to_lf_checkout() -> None:
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["git", "check-attr", "eol", "--", "chamber_web/assets/lucide/sprite.svg",
+         "chamber_web/assets/lucide/play.svg"],
+        cwd=root, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        pytest.skip("not a git checkout")
+    assert result.stdout.count("eol: lf") == 2, result.stdout

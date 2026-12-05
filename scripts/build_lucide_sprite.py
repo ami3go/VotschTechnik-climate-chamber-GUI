@@ -70,7 +70,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     content = build()
     if args.check:
-        current = SPRITE.read_bytes().decode("utf-8") if SPRITE.is_file() else ""
+        # Line endings are not content: a CRLF checkout must not look stale.
+        current = (SPRITE.read_bytes().decode("utf-8").replace("\r\n", "\n")
+                   if SPRITE.is_file() else "")
         if current != content:
             print(f"{SPRITE} is out of date; run python scripts/build_lucide_sprite.py")
             return 1

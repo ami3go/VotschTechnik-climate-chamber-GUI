@@ -9,3 +9,8 @@ w02-closure-manifest.json text eol=lf
 # Upgrade fixtures are data written by a previous version; several files are
 # integrity-hashed, so their bytes must never be rewritten on checkout.
 tests/fixtures/upgrade/** -text
+
+# The icon sprite is generated from the vendored SVGs and compared with them by
+# the tests, so every platform must check them out with identical (LF) bytes. A
+# Windows CRLF checkout made the "sprite is up to date" test fail on CI.
+chamber_web/assets/lucide/*.svg text eol=lf
