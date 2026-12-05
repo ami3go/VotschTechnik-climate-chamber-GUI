@@ -204,6 +204,35 @@ class ManualControlTests(unittest.TestCase):
         self.assertEqual(manager.status(chamber_id).operation_state, OperationState.STOPPED)
         self.assertTrue(service.view(self.op.session, chamber_id).owned_by_actor)
 
+    def test_refused_command_from_non_owner_does_not_supersede_owner(self):
+        """A second operator's refused clicks must not turn the lease owner's
+        in-flight, successful command into 'Superseded ... UNKNOWN'."""
+        import threading
+
+        gate, entered = threading.Event(), threading.Event()
+
+        class GatedBackend(FakeBackend):
+            def set_temperature(self, target):
+                entered.set()
+                gate.wait(5)
+                super().set_temperature(target)
+
+        service, manager, dashboard = self.make_service(
+            backend_factory=lambda cfg, allow_test_backend=False: GatedBackend(cfg.chamber_id),
+            suffix="gated")
+        self.assertEqual(self.send(service, self.op, "claim").state, ManualState.CONFIRMED)
+        result = {}
+        owner = threading.Thread(target=lambda: result.update(
+            outcome=self.send(service, self.op, "set_temperature", target_c=30.0)))
+        owner.start()
+        self.assertTrue(entered.wait(5))
+        refused = self.send(service, self.op2, "set_temperature", target_c=35.0)
+        self.assertEqual(refused.state, ManualState.REJECTED)
+        gate.set()
+        owner.join(10)
+        self.assertEqual(result["outcome"].state, ManualState.CONFIRMED,
+                         result["outcome"].message)
+
     def test_owned_verified_manual_stop_rearms_and_retains_lease(self):
         """One operator can START, STOP, START without Admin reconciliation."""
         service, manager, dashboard = self.make_service()

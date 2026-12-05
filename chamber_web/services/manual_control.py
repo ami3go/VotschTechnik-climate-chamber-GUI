@@ -362,6 +362,22 @@ class ManualControlService:
         actor = self._authorized.authorize(
             session, csrf, permissions[action], chamber_id=chamber_id)
         self._check_id(chamber_id)
+        if action in ("claim", "release", "set_temperature", "start"):
+            # Refuse a command from someone who does not hold a lease that
+            # ANOTHER user holds before it counts as the newest command:
+            # otherwise every refused click from a second operator made the
+            # owner's in-flight, successful command report "Superseded ...
+            # UNKNOWN". The lease check below remains the authority.
+            owner, owned = self._authorized.ownership_view(session, chamber_id)
+            if owner is not None and not owned:
+                reason = "Another operator owns chamber control"
+                self._security.audit(actor, "manual." + action,
+                                     ManualState.REJECTED.value, chamber_id, reason)
+                return CommandOutcome(
+                    action, ManualState.REJECTED,
+                    f"Command refused or unverified: AuthorizationError ({reason})",
+                    self._manager.health(chamber_id).generation,
+                    datetime.now(timezone.utc))
         serial = self._begin(action)
         command_may_have_dispatched = False
         stop_message = None
