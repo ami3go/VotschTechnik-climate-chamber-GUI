@@ -1,0 +1,72 @@
+{
+  "status": "ABORTED",
+  "reason": "Abort: reconcile not confirmed: UNKNOWN Command refused or unverified: ChamberSafetyError (No STOP/UNKNOWN latch to reconcile). Device state is not guaranteed.",
+  "duration_s": 222.5,
+  "samples": 36,
+  "running_samples": 30,
+  "non_good_samples": 0,
+  "measured_min_c": 23.05,
+  "measured_max_c": 25.72,
+  "latency_ms_max": 21,
+  "latency_ms_mean": 12,
+  "commands": [
+    {
+      "t_s": 3.1,
+      "utc": "2026-11-28T19:15:41+00:00",
+      "event": "command",
+      "action": "claim",
+      "state": "CONFIRMED",
+      "message": "Server operator-lease transition confirmed"
+    },
+    {
+      "t_s": 28.0,
+      "utc": "2026-11-28T19:16:06+00:00",
+      "event": "command",
+      "action": "set_temperature",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback",
+      "target_c": 25.0
+    },
+    {
+      "t_s": 29.0,
+      "utc": "2026-11-28T19:16:07+00:00",
+      "event": "command",
+      "action": "start",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback"
+    },
+    {
+      "t_s": 132.1,
+      "utc": "2026-11-28T19:17:50+00:00",
+      "event": "command",
+      "action": "set_temperature",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback",
+      "target_c": 26.0
+    },
+    {
+      "t_s": 192.3,
+      "utc": "2026-11-28T19:18:50+00:00",
+      "event": "command",
+      "action": "stop",
+      "state": "CONFIRMED",
+      "message": "STOP verified; controls ready for the lease owner. Operator lease retained"
+    },
+    {
+      "t_s": 222.4,
+      "utc": "2026-11-28T19:19:20+00:00",
+      "event": "command",
+      "action": "reconcile",
+      "state": "UNKNOWN",
+      "message": "Command refused or unverified: ChamberSafetyError (No STOP/UNKNOWN latch to reconcile). Device state is not guaranteed."
+    },
+    {
+      "t_s": 222.4,
+      "utc": "2026-11-28T19:19:20+00:00",
+      "event": "command",
+      "action": "stop",
+      "state": "CONFIRMED",
+      "message": "STOP verified; press Start to recheck the chamber and resume control \u2014 no Admin reconciliation needed"
+    }
+  ]
+}

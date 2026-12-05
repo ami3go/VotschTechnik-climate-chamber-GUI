@@ -1,0 +1,118 @@
+name: Release build (unsigned pre-production bundle)
+
+# Builds the reviewed offline Windows bundle for a version tag (vX.Y.Z or
+# vX.Y.ZrcN) or on manual dispatch. The tag must equal chamber_web.__version__
+# and CHANGELOG.md must have an entry for it.
+#
+# The artifact is UNSIGNED. This workflow never creates a GitHub release,
+# never signs, and never uses a publisher key: signing (W02 key ceremony),
+# Authenticode, clean Windows 10/11 QA, physical HIL and the R01 decision
+# remain separate, human-controlled steps.
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['.github/workflows/release-build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    name: Version / tag / CHANGELOG consistency
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: version
+        name: Read and check the version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(python -c "import chamber_web; print(chamber_web.__version__)")
+          echo "Application version: $version"
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $REF_NAME does not match chamber_web.__version__ ($version)"
+            exit 1
+          fi
+          grep -qF "## [$version]" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no entry for $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  windows-bundle:
+    name: Reviewed offline Windows bundle (unsigned)
+    needs: metadata
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Hydrate and install the reviewed build-tool closure (no resolution)
+        shell: pwsh
+        run: |
+          $wheelhouse = "$env:RUNNER_TEMP/w02-build-wheelhouse"
+          $venv = "$env:RUNNER_TEMP/w02-reviewed-build-tools"
+          python ./scripts/w02_build_bootstrap.py `
+            --requirements ./requirements-w02-build.txt `
+            --lock ./requirements-w02-build.lock `
+            --manifest ./w02-build-closure-manifest.json `
+            --wheelhouse $wheelhouse
+          if ($LASTEXITCODE -ne 0) { throw "Reviewed build-tool hydration failed" }
+          python -m venv $venv
+          $toolPython = Join-Path $venv "Scripts/python.exe"
+          & $toolPython -m pip install --disable-pip-version-check --no-index `
+            --find-links $wheelhouse --require-hashes -r ./requirements-w02-build.lock
+          if ($LASTEXITCODE -ne 0) { throw "Reviewed build-tool offline install failed" }
+          & $toolPython -m scripts.w02_closure verify --wheelhouse $wheelhouse `
+            --lock ./requirements-w02-build.lock `
+            --manifest ./w02-build-closure-manifest.json --target win_amd64-cp312
+          if ($LASTEXITCODE -ne 0) { throw "Reviewed build-tool verification failed" }
+          "W02_BUILD_WHEELHOUSE=$wheelhouse" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build the pre-production bundle from the reviewed closure
+        shell: pwsh
+        env:
+          PIP_NO_INDEX: "1"
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+          PIP_NO_INPUT: "1"
+        run: |
+          & ./scripts/build_windows_offline.ps1 -Clean -Variant PreProduction `
+              -Version $env:VERSION -OutputDir "$env:RUNNER_TEMP/release" `
+              -UseReviewedClosure -BuildWheelhouseDir "$env:W02_BUILD_WHEELHOUSE"
+          $name = "ClimateChamber-Web-Windows-x64-$env:VERSION-preproduction-offline"
+          $zip = "$env:RUNNER_TEMP/release/$name.zip"
+          if (-not (Test-Path $zip)) { throw "Release archive missing: $zip" }
+          $extract = "$env:RUNNER_TEMP/release-extracted"
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          $bundle = Join-Path $extract $name
+          python ./scripts/windows_manifest.py --bundle $bundle --verify
+          if ($LASTEXITCODE -ne 0) { throw "Bundle manifest verification failed" }
+          $manifest = Get-Content "$bundle/build-manifest.json" -Raw | ConvertFrom-Json
+          if ($manifest.dependency_closure -ne "VERIFIED-HASH-LOCKED") { throw "Bundle does not record a verified closure" }
+          $server = "$bundle/server/ClimateChamberServer.exe"
+          $reported = (& $server --version).Trim()
+          if ($reported -ne "Climate Chamber $env:VERSION") { throw "Server reports '$reported', expected $env:VERSION" }
+          & $server --self-test --require-module VotschTechnikClimateChamber
+          if ($LASTEXITCODE -ne 0) { throw "Frozen server self-test failed" }
+          (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() + "  $name.zip" |
+            Out-File -Encoding ascii "$env:RUNNER_TEMP/release/$name.zip.sha256"
+      - name: Upload UNSIGNED bundle (not a certified release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClimateChamber-${{ env.VERSION }}-preproduction-UNSIGNED
+          path: |
+            ${{ runner.temp }}/release/*.zip
+            ${{ runner.temp }}/release/*.sha256
+          retention-days: 30

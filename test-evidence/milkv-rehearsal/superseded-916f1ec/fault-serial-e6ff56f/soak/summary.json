@@ -1,0 +1,55 @@
+{
+  "status": "ABORTED",
+  "reason": "Abort: telemetry not GOOD for too long",
+  "duration_s": 135.4,
+  "samples": 17,
+  "running_samples": 13,
+  "non_good_samples": 4,
+  "measured_min_c": 25.0,
+  "measured_max_c": 25.0,
+  "latency_ms_max": 13,
+  "latency_ms_mean": 12,
+  "commands": [
+    {
+      "t_s": 29.0,
+      "utc": "2026-11-28T22:43:17+00:00",
+      "event": "command",
+      "action": "reconcile",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback"
+    },
+    {
+      "t_s": 29.0,
+      "utc": "2026-11-28T22:43:17+00:00",
+      "event": "command",
+      "action": "claim",
+      "state": "CONFIRMED",
+      "message": "Server operator-lease transition confirmed"
+    },
+    {
+      "t_s": 54.1,
+      "utc": "2026-11-28T22:43:42+00:00",
+      "event": "command",
+      "action": "set_temperature",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback",
+      "target_c": 25.0
+    },
+    {
+      "t_s": 55.2,
+      "utc": "2026-11-28T22:43:43+00:00",
+      "event": "command",
+      "action": "start",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback"
+    },
+    {
+      "t_s": 135.4,
+      "utc": "2026-11-28T22:45:04+00:00",
+      "event": "command",
+      "action": "stop",
+      "state": "UNKNOWN",
+      "message": "Command refused or unverified: ChamberIdentityMismatch (Chamber serial changed during the HIL session). Device state is not guaranteed."
+    }
+  ]
+}

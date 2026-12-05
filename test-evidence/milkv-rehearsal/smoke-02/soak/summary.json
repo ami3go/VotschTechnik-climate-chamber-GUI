@@ -1,0 +1,97 @@
+{
+  "status": "PASSED",
+  "reason": null,
+  "duration_s": 338.7,
+  "samples": 48,
+  "running_samples": 42,
+  "non_good_samples": 0,
+  "measured_min_c": 24.51,
+  "measured_max_c": 25.79,
+  "latency_ms_max": 18,
+  "latency_ms_mean": 12,
+  "commands": [
+    {
+      "t_s": 17.1,
+      "utc": "2026-11-28T19:20:25+00:00",
+      "event": "command",
+      "action": "reconcile",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback"
+    },
+    {
+      "t_s": 17.1,
+      "utc": "2026-11-28T19:20:25+00:00",
+      "event": "command",
+      "action": "claim",
+      "state": "CONFIRMED",
+      "message": "Server operator-lease transition confirmed"
+    },
+    {
+      "t_s": 42.3,
+      "utc": "2026-11-28T19:20:50+00:00",
+      "event": "command",
+      "action": "set_temperature",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback",
+      "target_c": 25.0
+    },
+    {
+      "t_s": 43.3,
+      "utc": "2026-11-28T19:20:51+00:00",
+      "event": "command",
+      "action": "start",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback"
+    },
+    {
+      "t_s": 146.4,
+      "utc": "2026-11-28T19:22:34+00:00",
+      "event": "command",
+      "action": "set_temperature",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback",
+      "target_c": 26.0
+    },
+    {
+      "t_s": 206.6,
+      "utc": "2026-11-28T19:23:34+00:00",
+      "event": "command",
+      "action": "stop",
+      "state": "CONFIRMED",
+      "message": "STOP verified; controls ready for the lease owner. Operator lease retained"
+    },
+    {
+      "t_s": 277.4,
+      "utc": "2026-11-28T19:24:45+00:00",
+      "event": "command",
+      "action": "set_temperature",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback",
+      "target_c": 24.0
+    },
+    {
+      "t_s": 278.4,
+      "utc": "2026-11-28T19:24:46+00:00",
+      "event": "command",
+      "action": "start",
+      "state": "CONFIRMED",
+      "message": "Confirmed by authoritative physical device readback"
+    },
+    {
+      "t_s": 338.6,
+      "utc": "2026-11-28T19:25:46+00:00",
+      "event": "command",
+      "action": "stop",
+      "state": "CONFIRMED",
+      "message": "STOP verified; controls ready for the lease owner. Operator lease retained"
+    },
+    {
+      "t_s": 338.6,
+      "utc": "2026-11-28T19:25:46+00:00",
+      "event": "command",
+      "action": "stop",
+      "state": "CONFIRMED",
+      "message": "STOP verified; press Start to recheck the chamber and resume control \u2014 no Admin reconciliation needed"
+    }
+  ]
+}

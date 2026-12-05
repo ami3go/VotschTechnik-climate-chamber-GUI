@@ -1,0 +1,9 @@
+{"t_s": 2.0, "utc": "2026-11-28T22:30:33+00:00", "event": "precheck", "serial": "99990000000001", "measured_c": 24.0, "setpoint_c": 23.0, "running": false}
+{"t_s": 3.1, "utc": "2026-11-28T22:30:34+00:00", "event": "command", "action": "reconcile", "state": "CONFIRMED", "message": "Confirmed by authoritative physical device readback"}
+{"t_s": 3.1, "utc": "2026-11-28T22:30:34+00:00", "event": "command", "action": "claim", "state": "CONFIRMED", "message": "Server operator-lease transition confirmed"}
+{"t_s": 28.3, "utc": "2026-11-28T22:30:59+00:00", "event": "command", "action": "set_temperature", "state": "CONFIRMED", "message": "Confirmed by authoritative physical device readback", "target_c": 25.0}
+{"t_s": 29.3, "utc": "2026-11-28T22:31:00+00:00", "event": "command", "action": "start", "state": "CONFIRMED", "message": "Confirmed by authoritative physical device readback"}
+{"t_s": 111.5, "utc": "2026-11-28T22:32:23+00:00", "event": "abort", "reason": "Abort: telemetry not GOOD for too long"}
+{"t_s": 111.6, "utc": "2026-11-28T22:32:23+00:00", "event": "command", "action": "stop", "state": "UNKNOWN", "message": "Command refused or unverified: ChamberProtocolError (Backend stop failed). Device state is not guaranteed."}
+{"t_s": 113.6, "utc": "2026-11-28T22:32:25+00:00", "event": "postcheck_failed", "error": "ChamberTransportError('Communication failed; command outcome may be unknown: timed out')"}
+{"t_s": 113.6, "utc": "2026-11-28T22:32:25+00:00", "event": "summary", "status": "ABORTED", "reason": "Abort: telemetry not GOOD for too long; postcheck failed, final STOPPED unverified: ChamberTransportError: Communication failed; command outcome may be unknown: timed out", "duration_s": 113.6, "samples": 17, "running_samples": 13, "non_good_samples": 4, "measured_min_c": 24.02, "measured_max_c": 24.74, "latency_ms_max": 2011, "latency_ms_mean": 129}
