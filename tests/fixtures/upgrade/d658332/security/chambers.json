@@ -1,0 +1,43 @@
+{
+  "chambers": [
+    {
+      "address": "",
+      "chamber_id": "demo-chamber",
+      "chamber_type": "simulator",
+      "driver_commit": "",
+      "expected_serial": "",
+      "gui_commit": "",
+      "h02_permit_file": "",
+      "h02_trusted_key": "",
+      "h02_witness": "",
+      "lab_mode": false,
+      "label": "Simulator",
+      "operational_mode": false,
+      "person_present_acknowledged": false,
+      "saved_at_utc": "",
+      "saved_by": "",
+      "temperature_max_c": 35.0,
+      "temperature_min_c": 15.0
+    },
+    {
+      "address": "",
+      "chamber_id": "rig-b",
+      "chamber_type": "simulator",
+      "driver_commit": "",
+      "expected_serial": "",
+      "gui_commit": "",
+      "h02_permit_file": "",
+      "h02_trusted_key": "",
+      "h02_witness": "",
+      "lab_mode": false,
+      "label": "Rig B",
+      "operational_mode": false,
+      "person_present_acknowledged": false,
+      "saved_at_utc": "",
+      "saved_by": "",
+      "temperature_max_c": 35.0,
+      "temperature_min_c": 15.0
+    }
+  ],
+  "schema": 1
+}
