@@ -1,0 +1,50 @@
+name: Simulated endurance run
+
+# Hours of back-to-back simulated profile runs with dashboard polling; fails
+# on growing threads, open files or memory (scripts/endurance_sim.py). Too
+# long for every PR: weekly and on demand. No hardware involved.
+
+on:
+  schedule:
+    - cron: '41 2 * * 6'  # Saturdays
+  workflow_dispatch:
+    inputs:
+      duration_s:
+        description: "Run length in seconds"
+        default: "3600"
+  pull_request:
+    paths: ['scripts/endurance_sim.py', '.github/workflows/endurance.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  endurance:
+    name: Endurance (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      DURATION_S: ${{ github.event.inputs.duration_s || (github.event_name == 'pull_request' && '300') || '3600' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check -r requirements-web.txt
+      - name: Run under the bounded watchdog
+        shell: bash
+        run: |
+          python scripts/h02_watchdog_command.py --timeout-s $(( ${DURATION_S%.*} + 900 )) \
+            --idle-timeout-s 600 --cleanup-s 15 --log-dir endurance-evidence -- \
+            python scripts/endurance_sim.py --duration-s "$DURATION_S" --sample-s 60 \
+            --evidence endurance-evidence
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: endurance-${{ matrix.os }}
+          path: endurance-evidence
+          retention-days: 30
