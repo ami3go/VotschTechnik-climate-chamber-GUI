@@ -1,0 +1,17 @@
+{"t_s": 55.0, "phase": "run@25", "measured_c": 24.99, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 11}
+{"t_s": 60.0, "phase": "run@25", "measured_c": 24.99, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 11}
+{"t_s": 65.0, "phase": "run@25", "measured_c": 24.99, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 11}
+{"t_s": 70.0, "phase": "run@25", "measured_c": 24.99, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 10}
+{"t_s": 75.0, "phase": "run@25", "measured_c": 24.99, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 11}
+{"t_s": 80.1, "phase": "run@25", "measured_c": 25.0, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 10}
+{"t_s": 85.1, "phase": "run@25", "measured_c": 25.0, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 11}
+{"t_s": 90.1, "phase": "run@25", "measured_c": 25.0, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 10}
+{"t_s": 95.1, "phase": "run@25", "measured_c": 25.0, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 10}
+{"t_s": 100.1, "phase": "run@25", "measured_c": 25.0, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 10}
+{"t_s": 105.1, "phase": "run@25", "measured_c": 25.0, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 10}
+{"t_s": 110.1, "phase": "run@25", "measured_c": 25.0, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 11}
+{"t_s": 115.1, "phase": "run@25", "measured_c": 25.0, "setpoint_c": 25.0, "state": "RUNNING", "quality": "GOOD", "controller": "RUNNING", "latency_ms": 10}
+{"t_s": 120.2, "phase": "run@25", "measured_c": null, "setpoint_c": null, "state": "UNKNOWN", "quality": "ERROR", "controller": "UNKNOWN", "latency_ms": 9}
+{"t_s": 125.2, "phase": "run@25", "measured_c": null, "setpoint_c": null, "state": "UNKNOWN", "quality": "ERROR", "controller": "UNKNOWN", "latency_ms": 11}
+{"t_s": 130.2, "phase": "run@25", "measured_c": null, "setpoint_c": null, "state": "UNKNOWN", "quality": "ERROR", "controller": "UNKNOWN", "latency_ms": 12}
+{"t_s": 135.2, "phase": "run@25", "measured_c": null, "setpoint_c": null, "state": "UNKNOWN", "quality": "ERROR", "controller": "UNKNOWN", "latency_ms": 12}
