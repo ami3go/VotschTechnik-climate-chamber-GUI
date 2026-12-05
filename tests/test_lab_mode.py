@@ -550,6 +550,18 @@ class OperationalProfileRunTests(unittest.TestCase):
             chamber_id="hil-votsch", serial_number=SERIAL,
         )
         self.addCleanup(host.close)
+        # Diagnostics for the intermittent Windows "Supervisor heartbeat lost":
+        # when each ACK arrived and how long each heartbeat's state took.
+        acks: list[float] = []
+        state_s: list[float] = []
+        original_handle = host._handle
+
+        def timed_handle(message):
+            if message.get("type") == "ACK":
+                acks.append(time.monotonic())
+            return original_handle(message)
+
+        host._handle = timed_handle
         host.start()
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline and not host.alive():
@@ -558,9 +570,24 @@ class OperationalProfileRunTests(unittest.TestCase):
 
         stack = self.stack(lab=LabMode(independent_watchdog=True),
                            operational_supervisor=lambda: host)
+        original_state = stack.service._supervision_state
+
+        def timed_state(runner):
+            started = time.monotonic()
+            try:
+                return original_state(runner)
+            finally:
+                state_s.append(time.monotonic() - started)
+
+        stack.service._supervision_state = timed_state
         snapshot = stack.start(stack.profile({"target": 25, "dwell": 1}))
-        self.assertEqual(stack.drain(limit_s=30), RunState.COMPLETED,
-                         stack.service.runner.reason)
+        result = stack.drain(limit_s=30)
+        gaps = [b - a for a, b in zip(acks, acks[1:])]
+        diagnosis = (f"acks={len(acks)} max_ack_gap_s={max(gaps, default=0):.2f} "
+                     f"heartbeat_state calls={len(state_s)} "
+                     f"max_state_s={max(state_s, default=0):.2f} "
+                     f"reason={stack.service.runner.reason} host_error={host.error}")
+        self.assertEqual(result, RunState.COMPLETED, diagnosis)
         self.assertTrue(host.alive(), host.error)
         events_deadline = time.monotonic() + 5.0
         while time.monotonic() < events_deadline:
