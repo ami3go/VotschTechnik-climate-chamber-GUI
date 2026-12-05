@@ -144,6 +144,7 @@ class ManifestTests(unittest.TestCase):
             "server/_internal/chamber_web/assets/style.css",
             "server/_internal/chamber_web/assets/lucide/LICENSE",
             "server/_internal/chamber_web/assets/lucide/factory.svg",
+            "server/_internal/chamber_web/assets/lucide/sprite.svg",
         ):
             path = self.bundle / entry
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -167,6 +168,12 @@ class ManifestTests(unittest.TestCase):
         (self.bundle / "unmanifested.dll").write_bytes(b"unexpected")
         with self.assertRaisesRegex(ValueError, "unexpected"):
             manifest.verify_manifest(self.bundle)
+
+    def test_bundle_without_the_icon_sprite_fails(self):
+        """Every GUI icon references the sprite; without it no icon renders."""
+        (self.bundle / "server/_internal/chamber_web/assets/lucide/sprite.svg").unlink()
+        with self.assertRaisesRegex(ValueError, "icon sprite missing"):
+            manifest.check_assets(manifest.files_under(self.bundle))
 
     def test_missing_assets_fails(self):
         (self.bundle / "server/_internal/chamber_web/assets/style.css").unlink()
@@ -238,3 +245,4 @@ class VariantReportTests(unittest.TestCase):
                 (bundle / "build-provenance.json").read_text(encoding="utf-8"))
             self.assertEqual(provenance["variant"], "w01")
             self.assertIn("mock-only", provenance["build_kind"])
+

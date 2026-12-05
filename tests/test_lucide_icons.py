@@ -11,6 +11,7 @@ from chamber_web.icons import (
     ICON_ALIASES,
     LUCIDE_ASSET_DIR,
     LUCIDE_ICON_FILES,
+    LUCIDE_SPRITE_URL,
     LUCIDE_URL_PREFIX,
     LUCIDE_VERSION,
     lucide_icon,
@@ -22,7 +23,8 @@ def test_pinned_registry_matches_all_vendored_svg_assets() -> None:
     assert LUCIDE_VERSION == "1.88.0"
     assert LUCIDE_ASSET_DIR.is_dir()
     expected = {f"{name}.svg" for name in LUCIDE_ICON_FILES}
-    actual = {path.name for path in LUCIDE_ASSET_DIR.glob("*.svg")}
+    # sprite.svg is generated from the files below, not an icon of its own.
+    actual = {path.name for path in LUCIDE_ASSET_DIR.glob("*.svg")} - {"sprite.svg"}
     assert actual == expected
     for name in sorted(LUCIDE_ICON_FILES):
         root = ET.parse(LUCIDE_ASSET_DIR / f"{name}.svg").getroot()
@@ -34,11 +36,11 @@ def test_pinned_registry_matches_all_vendored_svg_assets() -> None:
 def test_every_legacy_alias_resolves_to_a_vendored_icon() -> None:
     assert set(ICON_ALIASES.values()) <= LUCIDE_ICON_FILES
     for legacy_name, filename in ICON_ALIASES.items():
-        assert lucide_icon(legacy_name) == f"img:{LUCIDE_URL_PREFIX}{filename}.svg"
+        assert lucide_icon(legacy_name) == f"svguse:{LUCIDE_SPRITE_URL}#{filename}|0 0 24 24"
 
 
 def test_direct_lucide_names_are_allowlisted_and_unknown_names_fail() -> None:
-    assert lucide_icon("factory") == "img:/_lucide/factory.svg"
+    assert lucide_icon("factory") == "svguse:/_lucide/sprite.svg#factory|0 0 24 24"
     with pytest.raises(ValueError, match="Unknown Lucide icon key"):
         lucide_icon("../outside")
     with pytest.raises(ValueError):
@@ -112,7 +114,7 @@ def test_every_profile_tree_node_type_uses_local_lucide_assets() -> None:
 
     icons = collect(library) + collect(automotive)
     assert len(icons) == 7
-    assert all(value.startswith("img:/_lucide/") for value in icons)
+    assert all(value.startswith("svguse:/_lucide/sprite.svg#") for value in icons)
 
 
 def test_decorative_tree_and_standalone_icons_are_hidden_from_accessibility_tree() -> None:
@@ -160,3 +162,41 @@ def test_documented_icon_callsite_inventory_stays_complete() -> None:
             len(re.findall(r"<q-icon", source)),
         )
         assert actual == counts, relative
+
+
+# --- colour inheritance (the reason icons are an inline sprite, not <img>) ---
+
+def test_sprite_is_up_to_date_with_the_vendored_icons() -> None:
+    """Run scripts/build_lucide_sprite.py after changing an icon or the allowlist."""
+    from scripts import build_lucide_sprite
+    assert build_lucide_sprite.main(["--check"]) == 0
+
+
+def test_sprite_has_each_allowlisted_icon_once_and_inherits_the_text_colour() -> None:
+    root = ET.parse(LUCIDE_ASSET_DIR / "sprite.svg").getroot()
+    symbols = [el for el in root if el.tag.endswith("symbol")]
+    assert sorted(el.attrib["id"] for el in symbols) == sorted(LUCIDE_ICON_FILES)
+    for symbol in symbols:
+        assert symbol.attrib["stroke"] == "currentColor", symbol.attrib["id"]
+        assert symbol.attrib["fill"] == "none", symbol.attrib["id"]
+        for element in symbol.iter():
+            # A literal colour anywhere would stop the icon following its context.
+            for attribute in ("stroke", "fill", "color", "stop-color", "style"):
+                value = element.attrib.get(attribute)
+                if element is symbol:
+                    continue
+                assert value in (None, "none", "currentColor"), (
+                    symbol.attrib["id"], attribute, value)
+
+
+def test_no_icon_uses_the_img_scheme_which_cannot_inherit_text_colour() -> None:
+    """An img: icon paints currentColor black, wrong on the dark sidebar, on
+    coloured status icons and on filled buttons."""
+    root = Path(__file__).resolve().parents[1] / "chamber_web"
+    offenders = [
+        f"{path.relative_to(root.parent)}:{number}"
+        for path in root.rglob("*.py")
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if re.search(r"""["']img:""", line)
+    ]
+    assert offenders == []

@@ -24,7 +24,8 @@ class W02ReleaseTests(unittest.TestCase):
                      "server/_internal/nicegui/assets/runtime.js",
                      "server/_internal/chamber_web/assets/style.css",
                      "server/_internal/chamber_web/assets/lucide/LICENSE",
-                     "server/_internal/chamber_web/assets/lucide/factory.svg"):
+                     "server/_internal/chamber_web/assets/lucide/factory.svg",
+                     "server/_internal/chamber_web/assets/lucide/sprite.svg"):
             path = self.bundle / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"mock bytes")
