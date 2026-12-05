@@ -254,3 +254,52 @@ def test_browser_revoked_session_cannot_reenter_protected_page(live_app):
             context.close()
         finally:
             browser.close()
+
+
+
+def test_browser_lucide_assets_load_locally_on_desktop_and_mobile(live_app):
+    """Exercise the actual QIcon img: renderer and capture responsive evidence."""
+    artifact_dir = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "lucide-icon-smoke"
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+            sign_in(page, "browser_admin", "StrongAdminPassword#1")
+
+            for route in ("/", "/chambers", "/profiles", "/plugins"):
+                page.goto(URL + route, wait_until="domcontentloaded")
+                page.wait_for_function(
+                    """() => {
+                        const icons = Array.from(document.querySelectorAll('img[src^="/_lucide/"]'));
+                        return icons.length > 0 && icons.every(icon => icon.complete && icon.naturalWidth > 0);
+                    }""",
+                    timeout=15000,
+                )
+                assert page.locator('img[src^="/_lucide/"]').count() > 0, route
+
+            page.goto(URL + "/", wait_until="domcontentloaded")
+            for width, height, label in (
+                (1440, 900, "desktop"),
+                (390, 844, "mobile"),
+            ):
+                page.set_viewport_size({"width": width, "height": height})
+                page.wait_for_function(
+                    """() => Array.from(document.querySelectorAll('img[src^="/_lucide/"]'))
+                        .filter(icon => icon.getBoundingClientRect().width > 0)
+                        .every(icon => {
+                            const rect = icon.getBoundingClientRect();
+                            return icon.complete && icon.naturalWidth > 0 &&
+                                   rect.width > 0 && rect.height > 0;
+                        })""",
+                    timeout=10000,
+                )
+                page.screenshot(
+                    path=str(artifact_dir / f"dashboard-{label}.png"),
+                    full_page=True,
+                )
+            context.close()
+        finally:
+            browser.close()

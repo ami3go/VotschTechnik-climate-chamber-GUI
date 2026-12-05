@@ -106,3 +106,10 @@ jobs:
           name: h01-browser-junit
           path: h01-browser-junit.xml
           if-no-files-found: ignore
+      - name: Publish Lucide responsive screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lucide-icon-responsive-smoke
+          path: ${{ runner.temp }}/lucide-icon-smoke/*.png
+          if-no-files-found: ignore
