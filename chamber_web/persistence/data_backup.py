@@ -28,6 +28,7 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 
 from chamber_web.security.backup import BackupError, _key, _signed_manifest
+from chamber_web.security.private_dir import ensure_private_directory, restrict_to_current_user
 
 FORMAT = "chamber-data-backup-v1"
 MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
@@ -104,6 +105,7 @@ def backup_application_data(security_dir: Path, profile_db: Path, run_root: Path
     total = 0
     try:
         scratch.mkdir(parents=True)
+        restrict_to_current_user(scratch)  # Windows: the backup holds the credential database
         for relative, source in _sources(Path(security_dir), Path(profile_db),
                                          Path(run_root)):
             target = scratch / relative
@@ -178,7 +180,7 @@ def stage_application_restore(security_dir: Path, backup: Path, target: Path) ->
     target = Path(target)
     if target.is_symlink() or (target.exists() and any(target.iterdir())):
         raise BackupError("Restore requires a new empty directory")
-    target.mkdir(parents=True, exist_ok=True)
+    ensure_private_directory(target)
     if os.name != "nt":
         target.chmod(0o700)
     for name in payload["files"]:

@@ -189,6 +189,53 @@ try {
     Log ("Authenticode: {0} (unsigned is expected for this build)" -f $sig.Status)
     $def = Get-MpComputerStatus -ErrorAction SilentlyContinue
     if ($def) { Log ("Defender: realtime={0}, signatures {1}" -f $def.RealTimeProtectionEnabled, $def.AntivirusSignatureLastUpdated) }
+
+    # ---- 9. credentials directory ACLs for a CUSTOM CHAMBER_SECURITY_DIR ----------------
+    # C:\qa\acl inherits "Authenticated Users" and "Users" from C:\, like C:\data would.
+    function Test-Broad([string]$path) {
+        $sddl = (Get-Acl -LiteralPath $path).Sddl
+        return [regex]::IsMatch($sddl, '\(A;[^;)]*;[^;)]*;[^;)]*;[^;)]*;(AU|BU|WD|IU|NU|AN)\)')
+    }
+    function Start-OnDir([string]$dir, [string]$port, [string]$tag) {
+        $env:CHAMBER_SECURITY_DIR = $dir
+        Get-Process -Name ClimateChamberServer -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        $proc = Start-Process -FilePath $server -ArgumentList @('--port', $port) -PassThru -WindowStyle Hidden `
+                -RedirectStandardOutput "$work\server-$tag.out.log" -RedirectStandardError "$work\server-$tag.err.log"
+        $r = Wait-Http "http://127.0.0.1:$port/login" 90
+        if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; [void]$proc.WaitForExit(30000) }
+        return $r
+    }
+    $acl = "$work\acl"
+    New-Item -ItemType Directory -Force -Path "$acl\open" | Out-Null
+    Check 'precondition: a folder under C:\qa is open to Authenticated Users/Users' (Test-Broad $acl) 'inherited from C:\'
+
+    # (a) the server creates the directory: it becomes private, the parent is untouched
+    $fresh = "$acl\fresh\security"
+    $r1 = Start-OnDir $fresh '18794' 'acl-fresh'
+    Check 'server starts with a custom security directory it creates' ($null -ne $r1) $fresh
+    Check 'a directory the server creates is private (no Authenticated Users/Users/Everyone)' (-not (Test-Broad "$acl\fresh")) ((Get-Acl "$acl\fresh").Sddl)
+    Check 'files created inside it are private too' (-not (Test-Broad "$fresh\security.sqlite3")) "$fresh\security.sqlite3"
+    Check 'the parent folder it did not create is left unchanged' (Test-Broad $acl) 'C:\qa\acl still inherits the broad groups'
+    $r2 = Start-OnDir $fresh '18794' 'acl-fresh2'
+    Check 'the same user can restart on the private directory (no lock-out)' ($null -ne $r2) $(if ($r2) { "HTTP $($r2.StatusCode)" } else { 'no response' })
+
+    # (b) an existing broad directory: warned about, never modified
+    $open = "$acl\open\security"
+    New-Item -ItemType Directory -Force -Path $open | Out-Null
+    # The frozen server sends its console output (where the warning goes) to app.log.
+    $appLogPath = Join-Path $env:LOCALAPPDATA 'ClimateChamber\App\app.log'
+    $logBefore = if (Test-Path $appLogPath) { (Get-Item $appLogPath).Length } else { 0 }
+    $r3 = Start-OnDir $open '18795' 'acl-open'
+    $newLog = ''
+    if (Test-Path $appLogPath) {
+        $fs = [IO.File]::Open($appLogPath, 'Open', 'Read', 'ReadWrite')
+        try { [void]$fs.Seek($logBefore, 'Begin'); $sr = New-Object IO.StreamReader($fs); $newLog = $sr.ReadToEnd() } finally { $fs.Dispose() }
+    }
+    $warned = $newLog + ' ' + ((Get-Content "$work\server-acl-open.err.log", "$work\server-acl-open.out.log" -ErrorAction SilentlyContinue) -join ' ')
+    Check 'server still starts on an existing open directory' ($null -ne $r3) $open
+    Check 'it warns that the directory is accessible to broad groups' ($warned -match 'holds credentials but is accessible to') ([regex]::Match($warned, 'WARNING:[^.]*\.').Value)
+    Check 'an existing directory is never modified' (Test-Broad $open) 'ACL unchanged (still inherits the broad groups)'
+    Remove-Item Env:\CHAMBER_SECURITY_DIR -ErrorAction SilentlyContinue
 }
 catch { Check 'QA script ran to completion' $false ($_ | Out-String) }
 finally {

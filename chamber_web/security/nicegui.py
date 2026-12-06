@@ -17,6 +17,7 @@ from .auth import AuthenticationError, SecurityProfile, SecurityStore
 from .deployment import DeploymentPolicy
 from .http import OriginMiddleware
 from .paths import security_directory
+from chamber_web.security.private_dir import ensure_private_directory
 
 _store: SecurityStore | None = None
 _store_lock = threading.Lock()
@@ -51,8 +52,7 @@ def get_security() -> SecurityStore:
 
 def cookie_secret() -> str:
     """Persistent 256-bit signing key, generated once; not in source or CLI."""
-    directory = security_directory()
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = ensure_private_directory(security_directory())
     if os.name != "nt":
         directory.chmod(0o700)
     path = directory / "nicegui_cookie_secret"
