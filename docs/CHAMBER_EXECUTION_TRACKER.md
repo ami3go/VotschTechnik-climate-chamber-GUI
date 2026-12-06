@@ -88,6 +88,13 @@ Verified on GitHub at `main` `ec68212`. Every PR below passed its exact-head CI 
 - Windows CI still fails intermittently in `test_real_independent_watchdog_process_supervises_mock_chamber` ("Supervisor heartbeat lost"; seen on 5 runs). The device-I/O cause was fixed in #149 but the flake recurred; root cause open, diagnostics added. Other past Windows failures (SQLite/file locks, thread-join timing) were test timing and are addressed in #144 and #148.
 - Signed R01 GO decision. **R01: NO-GO.**
 
+## Emulator draft closure — 2026-12-06 reconciliation (software-only)
+
+Verified live on GitHub: emulator draft PRs [#84](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/84) (WT32-ETH01), [#88](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/88) (Leonardo R3 + W5500, stacked on #84) and follow-up [#116](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/116) (signed Leonardo enrollment and profile qualification, stacked on #88) were **closed without merge at maintainer request on 2026-11-23T22:00Z**. This supersedes the present-tense "OPEN DRAFT" / "remains unmerged" claims in the dated checkpoints above; the stale stacking instruction in AGENTS.md was corrected in the same pass.
+
+- Remote branches and exact-head CI evidence are preserved (#116: 35/35 hosted checks at head `a438b947c5abc445e0d839f6f375473b261ed609`). The closure comments claim **no physical HIL or hardware qualification**.
+- The hardware gates in section 5 (actual board identification/flash, Ethernet/link recovery, WDT, long-run stability, independent review) remain **NOT RUN**. Resuming emulator work requires new PRs with fresh exact-head evidence; issues #95/#96 stay closed for their software scopes only.
+
 ## 0. Architectural contract and scope
 
 - Application: NiceGUI web GUI in [Chamber GUI](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI), for one Vötsch chamber. All physical instrument communication remains **exclusively through** [Vötsch Python driver](https://github.com/ami3go/VotschTechnik-climate-chamber-Python), via the existing backend adapter and server-owned G04 services. No GUI-side vendor-protocol shortcuts.
