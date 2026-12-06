@@ -33,7 +33,11 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
+try:
+    import yaml
+except ImportError:  # pragma: no cover - PyYAML ships with NiceGUI's uvicorn[standard]
+    raise SystemExit("ci_local needs PyYAML (installed with the application's requirements); "
+                     "run it with the project virtualenv") from None
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
