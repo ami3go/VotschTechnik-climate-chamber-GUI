@@ -88,7 +88,8 @@ class ManualControlTests(unittest.TestCase):
         self.viewer = self.security.login("viewer_1", "StrongOperatorPassword#2")
         self.managers = []
 
-    def make_service(self, backend_factory=None, backend_id="fake", suffix="one"):
+    def make_service(self, backend_factory=None, backend_id="fake", suffix="one",
+                     io_timeout_s=2.0):
         chamber_id = "sim-" + suffix
         config = ChamberConfig(
             chamber_id, backend_id, "192.0.2.1" if backend_id == "votsch" else None)
@@ -96,7 +97,7 @@ class ManualControlTests(unittest.TestCase):
             lambda cfg, allow_test_backend=False: FakeBackend(cfg.chamber_id))
         mgr = ChamberManager(
             [config], backend_factory=factory,
-            lease_directory=self.root / ("lease-" + suffix), io_timeout_s=2.0)
+            lease_directory=self.root / ("lease-" + suffix), io_timeout_s=io_timeout_s)
         mgr.connect(chamber_id)
         self.managers.append(mgr)
         dashboard = DashboardService(mgr, chamber_id)
@@ -206,7 +207,14 @@ class ManualControlTests(unittest.TestCase):
 
     def test_refused_command_from_non_owner_does_not_supersede_owner(self):
         """A second operator's refused clicks must not turn the lease owner's
-        in-flight, successful command into 'Superseded ... UNKNOWN'."""
+        in-flight, successful command into 'Superseded ... UNKNOWN'.
+
+        Timing-tolerant on purpose (this failed on a slow Windows runner): the
+        controller's own I/O timeout and every wait are generous, because a
+        timeout only costs time when something is genuinely stuck, and the
+        thread is always released and joined so it cannot keep the temporary
+        database open.
+        """
         import threading
 
         gate, entered = threading.Event(), threading.Event()
@@ -214,22 +222,25 @@ class ManualControlTests(unittest.TestCase):
         class GatedBackend(FakeBackend):
             def set_temperature(self, target):
                 entered.set()
-                gate.wait(5)
+                gate.wait(60)
                 super().set_temperature(target)
 
         service, manager, dashboard = self.make_service(
             backend_factory=lambda cfg, allow_test_backend=False: GatedBackend(cfg.chamber_id),
-            suffix="gated")
+            suffix="gated", io_timeout_s=60.0)
         self.assertEqual(self.send(service, self.op, "claim").state, ManualState.CONFIRMED)
         result = {}
         owner = threading.Thread(target=lambda: result.update(
             outcome=self.send(service, self.op, "set_temperature", target_c=30.0)))
         owner.start()
-        self.assertTrue(entered.wait(5))
-        refused = self.send(service, self.op2, "set_temperature", target_c=35.0)
-        self.assertEqual(refused.state, ManualState.REJECTED)
-        gate.set()
-        owner.join(10)
+        try:
+            self.assertTrue(entered.wait(60), "the owner's command never reached the device")
+            refused = self.send(service, self.op2, "set_temperature", target_c=35.0)
+            self.assertEqual(refused.state, ManualState.REJECTED)
+        finally:
+            gate.set()
+            owner.join(60)
+        self.assertFalse(owner.is_alive(), "the owner's command did not finish")
         self.assertEqual(result["outcome"].state, ManualState.CONFIRMED,
                          result["outcome"].message)
 
