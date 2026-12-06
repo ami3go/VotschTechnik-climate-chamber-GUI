@@ -27,6 +27,14 @@ This checkpoint supersedes the historical open-state claims in dated tables belo
 | --- | --- | --- |
 | MC-01…MC-07 [plan](MULTI_CHAMBER_RUNTIME_PLAN.md): concurrent multi-chamber control, live add/remove from the **Chambers** page, pluggable driver adapters ([guide](CHAMBER_DRIVER_ADAPTERS.md)) | Implemented on branch `feat/multi-chamber-runtime`; simulation and mocked-hardware tests only | **Policy change for review:** an administrator can add a physical chamber while the server runs (same validation, password re-authentication, audit). Every physical chamber still needs its own H01 qualification (#112). Multi-chamber physical HIL NOT RUN |
 
+### Multi-chamber reconciliation — 2026-12-06 (software-only)
+
+Supersedes the 2026-11-28 row above; verified live on GitHub at `main` `c43ccf10`. The [#125](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/issues/125) checklist was reconciled in the same pass (stale merge/review boxes checked with evidence; open follow-ups and hardware gates unchanged).
+
+| Work | Verified repository outcome | Separate remaining gate |
+| --- | --- | --- |
+| MC-01…MC-09 [#125](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/issues/125) | **MERGED to main**: [#126](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/126) `598e71f5` and [#127](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/127) `23a5fb4` (2026-11-29; hosted CI 24/24 and 22/22); follow-ups #128/#129/#131 merged. The all-offline substitute simulator was **removed** by [#137](https://github.com/ami3go/VotschTechnik-climate-chamber-GUI/pull/137) `d2d87bd5` (2026-12-04): unreachable configured chambers show OFFLINE / NO CHAMBER ONLINE with Reconnect; the labelled simulator is created only on a fresh install | Runtime-add admission policy **owner-accepted** via #132/#133 (see the 2026-12-06 owner-accepted decisions below). Open software follow-ups in #125: per-chamber user permissions, persistent schedules, fleet alerts/reporting, non-IPv4 transports. **Per-chamber H01 (#112), multi-chamber physical HIL and third-party adapter qualification NOT RUN** |
+
 ## Release-readiness checkpoint — 2026-12-05 (software-only)
 
 Verified on GitHub at `main` `ec68212`. Every PR below passed its exact-head CI (Linux and Windows combined suites) and a local full offline suite under `scripts/h02_watchdog_command.py` before merging. **No physical HIL was run for any of them.**
