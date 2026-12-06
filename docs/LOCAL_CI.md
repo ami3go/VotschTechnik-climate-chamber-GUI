@@ -17,7 +17,8 @@ python scripts/ci_local.py run h02-simulation-ci:h02-regression
 python scripts/ci_local.py run --dry-run hil-pin-ci   # show the commands only
 ```
 
-Needs the project virtualenv (`python setup_environment.py --with-tests`, plus
+Runs on **Linux, macOS or WSL** (steps are run with Bash); on native Windows
+`list` works but `run` refuses with a message. Needs the project virtualenv (`python setup_environment.py --with-tests`, plus
 `--browser` for the Chromium jobs; or `--venv PATH`). Logs of every step go to
 a temporary directory (or `--logs DIR`); on a failure the last lines are
 printed and the working copy is kept for inspection. Each job is bounded by its

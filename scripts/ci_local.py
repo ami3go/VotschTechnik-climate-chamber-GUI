@@ -383,6 +383,10 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--logs", type=Path, help="keep step logs here")
     run.add_argument("--venv", type=Path, default=ROOT / ".venv", help="virtualenv with the dependencies")
     args = parser.parse_args(argv)
+    if os.name == "nt" and args.command == "run":
+        print("ci_local runs the workflow steps with bash and POSIX process groups: use Linux, macOS or WSL. "
+              "(`list` works everywhere.)", file=sys.stderr)
+        return 2
     jobs = load_jobs()
     if args.command == "list":
         list_jobs(jobs)

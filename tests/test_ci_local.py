@@ -75,6 +75,13 @@ class RealWorkflowTests(unittest.TestCase):
         self.assertTrue(j.leg["os"].startswith("ubuntu"))
 
 
+class WindowsGuardTests(unittest.TestCase):
+    def test_run_refuses_on_windows_with_a_clear_message(self):
+        with patch.object(ci_local.os, "name", "nt"), patch.object(ci_local.sys, "stderr", io.StringIO()) as err:
+            self.assertEqual(ci_local.main(["run", "--dry-run"]), 2)
+        self.assertIn("Linux, macOS or WSL", err.getvalue())
+
+
 class PlanningTests(unittest.TestCase):
     def test_expressions(self):
         j = job(leg={"python": "3.12", "os": "ubuntu-latest"}, env={"VERSION": "1.2.3"})
@@ -118,6 +125,7 @@ class PlanningTests(unittest.TestCase):
                 self.assertEqual(ran_no_tests(log), expected, text)
 
 
+@unittest.skipIf(os.name == "nt", "ci_local runs steps with bash and POSIX process groups")
 class EndToEndTests(unittest.TestCase):
     """Runs a synthetic job (fast) through the real runner in a throwaway copy."""
 
