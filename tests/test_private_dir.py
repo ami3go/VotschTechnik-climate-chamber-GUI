@@ -144,7 +144,10 @@ class EnsurePrivateDirectoryTests(unittest.TestCase):
         self.assertTrue((self.root / "security").is_dir())
 
     def test_posix_makes_no_subprocess_call(self):
-        with patch.object(private_dir, "_run") as run:
+        # Force the non-Windows branch: on a real Windows runner the helper
+        # correctly calls whoami/icacls.
+        with patch.object(private_dir, "_is_windows", return_value=False), \
+             patch.object(private_dir, "_run") as run:
             ensure_private_directory(self.root / "a" / "b")
             self.assertEqual(restrict_to_current_user(self.root), False)
         run.assert_not_called()
