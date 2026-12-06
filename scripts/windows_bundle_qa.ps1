@@ -222,8 +222,16 @@ try {
     # (b) an existing broad directory: warned about, never modified
     $open = "$acl\open\security"
     New-Item -ItemType Directory -Force -Path $open | Out-Null
+    # The frozen server sends its console output (where the warning goes) to app.log.
+    $appLogPath = Join-Path $env:LOCALAPPDATA 'ClimateChamber\App\app.log'
+    $logBefore = if (Test-Path $appLogPath) { (Get-Item $appLogPath).Length } else { 0 }
     $r3 = Start-OnDir $open '18795' 'acl-open'
-    $warned = (Get-Content "$work\server-acl-open.err.log", "$work\server-acl-open.out.log" -ErrorAction SilentlyContinue) -join ' '
+    $newLog = ''
+    if (Test-Path $appLogPath) {
+        $fs = [IO.File]::Open($appLogPath, 'Open', 'Read', 'ReadWrite')
+        try { [void]$fs.Seek($logBefore, 'Begin'); $sr = New-Object IO.StreamReader($fs); $newLog = $sr.ReadToEnd() } finally { $fs.Dispose() }
+    }
+    $warned = $newLog + ' ' + ((Get-Content "$work\server-acl-open.err.log", "$work\server-acl-open.out.log" -ErrorAction SilentlyContinue) -join ' ')
     Check 'server still starts on an existing open directory' ($null -ne $r3) $open
     Check 'it warns that the directory is accessible to broad groups' ($warned -match 'holds credentials but is accessible to') ([regex]::Match($warned, 'WARNING:[^.]*\.').Value)
     Check 'an existing directory is never modified' (Test-Broad $open) 'ACL unchanged (still inherits the broad groups)'
