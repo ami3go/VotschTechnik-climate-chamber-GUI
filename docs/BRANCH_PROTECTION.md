@@ -34,5 +34,30 @@ forever.
 gh api -X DELETE repos/ami3go/VotschTechnik-climate-chamber-GUI/branches/main/protection
 ```
 
-To change the required list, `PUT` the same endpoint again (the payload is in
-the 2026-12-11 entry of `CHAMBER_EXECUTION_TRACKER.md`).
+To change anything, `PUT` the same endpoint again with the full payload
+(`gh api -X PUT repos/ami3go/VotschTechnik-climate-chamber-GUI/branches/main/protection --input FILE`).
+The payload applied on 2026-12-11:
+
+```json
+{
+  "required_status_checks": {
+    "strict": false,
+    "contexts": [
+      "Combined simulation suite / ubuntu-latest / Python 3.12",
+      "Combined simulation suite / windows-latest / Python 3.10",
+      "Combined simulation suite / windows-latest / Python 3.12"
+    ]
+  },
+  "enforce_admins": false,
+  "required_pull_request_reviews": {
+    "required_approving_review_count": 0,
+    "dismiss_stale_reviews": false,
+    "require_code_owner_reviews": false
+  },
+  "restrictions": null,
+  "allow_force_pushes": false,
+  "allow_deletions": false,
+  "required_linear_history": false,
+  "required_conversation_resolution": false
+}
+```
