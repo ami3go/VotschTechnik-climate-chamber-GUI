@@ -71,6 +71,19 @@ def broad_trustees(sddl: str) -> list[str]:
     return sorted(found)
 
 
+def _tool(name: str) -> str:
+    """Path of a Windows system tool (``icacls``, ``whoami``) in System32.
+
+    A bare executable name is also searched for in the current directory by
+    CreateProcess, so a planted ``icacls.exe`` there would run with the
+    server's rights. Falls back to the bare name only when System32 has no such
+    file (non-Windows tests).
+    """
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
+    candidate = Path(root) / "System32" / f"{name}.exe"
+    return str(candidate) if candidate.is_file() else name
+
+
 def _run(arguments: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(arguments, capture_output=True, timeout=_TIMEOUT_S, check=False)
 
@@ -78,7 +91,7 @@ def _run(arguments: list[str]) -> subprocess.CompletedProcess:
 def current_user_sid() -> str | None:
     """SID of the account this process runs as (the same for elevated and not)."""
     try:
-        result = _run(["whoami", "/user", "/fo", "csv", "/nh"])
+        result = _run([_tool("whoami"), "/user", "/fo", "csv", "/nh"])
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
@@ -92,7 +105,7 @@ def read_sddl(path: Path) -> str | None:
     with tempfile.TemporaryDirectory() as scratch:
         saved = Path(scratch) / "acl.txt"
         try:
-            result = _run(["icacls", str(path), "/save", str(saved), "/c"])
+            result = _run([_tool("icacls"), str(path), "/save", str(saved), "/c"])
             if result.returncode != 0 or not saved.is_file():
                 return None
             raw = saved.read_bytes()
@@ -116,7 +129,7 @@ def restrict_to_current_user(path: Path) -> bool:
     grants = [f"*{_SYSTEM_SID}:(OI)(CI)F", f"*{_ADMINISTRATORS_SID}:(OI)(CI)F",
               f"*{sid}:(OI)(CI)F"]
     try:
-        result = _run(["icacls", str(path), "/inheritance:r", "/grant:r", *grants])
+        result = _run([_tool("icacls"), str(path), "/inheritance:r", "/grant:r", *grants])
     except (OSError, subprocess.SubprocessError) as exc:
         _warn(f"Could not restrict access to {path} ({type(exc).__name__}); "
               "restrict it to the server account manually.")
