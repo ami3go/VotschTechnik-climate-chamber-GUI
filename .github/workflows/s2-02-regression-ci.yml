@@ -8,15 +8,10 @@ name: S2-02 combined regression baseline (order-independent)
 # tests/hardware/ is excluded and CHAMBER_HIL_RUN_TESTS is never set.
 
 on:
+  # Every pull request, with no path filter: this suite is the required status
+  # check of branch protection on main, and a required check that does not run
+  # (for example on a docs-only PR) would block that PR forever.
   pull_request:
-    paths:
-      - 'chamber_web/**'
-      - 'tests/**'
-      - 'scripts/**'
-      - 'requirements*.txt'
-      - 'pytest.ini'
-      - 'main.py'
-      - '.github/workflows/s2-02-regression-ci.yml'
   push:
     branches: [main]
     paths:
