@@ -31,9 +31,10 @@ is a separate service owned by the Python driver repository.
    inferred. A failed connection remains offline; there is no fallback to the
    physical Vötsch adapter or the in-memory simulator.
 
-The GUI uses only the public driver API for chamber operations. Fault injection
-and simulator administration remain outside the GUI and outside the S!MPAC
-command set. The Docker simulator can be restarted independently; the driver
+The GUI uses only the public driver API for chamber operations. Digital-output
+names and states are simulator-defined data and do not describe physical wiring.
+Fault injection and simulator administration remain outside the GUI and outside
+the S!MPAC command set. The Docker simulator can be restarted independently; the driver
 connection then fails and the GUI's normal reconnect path retries the same
 explicit simulator endpoint.
 
