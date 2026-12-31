@@ -97,7 +97,7 @@ typing-inspection==0.4.4 \
 uvicorn==0.54.0 \
     --hash=sha256:505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf
 VotschTechnikClimateChamber==0.3.0 \
-    --hash=sha256:f420c781250c7ec1db5af7786d23f67ce38061256afe42e13f2283e38072c8dc
+    --hash=sha256:8fb11d6b30e1dfc53db31526a1ab642874f2352b88f355126a787b9f16c506b9
 watchfiles==1.3.0 \
     --hash=sha256:1acabde19b67e673274e89a04d613b7fb1f122e2c4b8ec9a581e59c149264b61
 webencodings==0.6.1 \

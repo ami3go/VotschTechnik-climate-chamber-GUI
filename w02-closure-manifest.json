@@ -446,7 +446,7 @@
       "license": "MIT License",
       "name": "VotschTechnikClimateChamber",
       "requires_python": ">=3.7",
-      "sha256": "f420c781250c7ec1db5af7786d23f67ce38061256afe42e13f2283e38072c8dc",
+      "sha256": "8fb11d6b30e1dfc53db31526a1ab642874f2352b88f355126a787b9f16c506b9",
       "url": "git+https://github.com/ami3go/VotschTechnik-climate-chamber-Python.git@1eaab46dce01fd88e1dc49b2a7204cbeda6be6fc",
       "version": "0.3.0"
     }
