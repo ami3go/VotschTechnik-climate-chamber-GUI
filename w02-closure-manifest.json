@@ -447,7 +447,7 @@
       "name": "VotschTechnikClimateChamber",
       "requires_python": ">=3.7",
       "sha256": "f420c781250c7ec1db5af7786d23f67ce38061256afe42e13f2283e38072c8dc",
-      "url": "git+https://github.com/ami3go/VotschTechnik-climate-chamber-Python.git@d22dc05687cac4c5cdef440fb52b05965ed3d146",
+      "url": "git+https://github.com/ami3go/VotschTechnik-climate-chamber-Python.git@1eaab46dce01fd88e1dc49b2a7204cbeda6be6fc",
       "version": "0.3.0"
     }
   ],

@@ -137,7 +137,7 @@ class ChamberSettingsTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_simulator_and_missing_file_stay_simulated(self):
-        self.assertEqual(effective_hil_environment({}, self.path), ({}, "default"))
+        self.assertEqual(effective_hil_environment({}, self.path), ({}, "chamber settings"))
         self.save(ChamberSettings())
         env, source = effective_hil_environment({}, self.path)
         self.assertIsNone(hil_authorization_from_env(env))
