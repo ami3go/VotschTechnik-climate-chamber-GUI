@@ -41,6 +41,8 @@ CHAMBER_SPECIFIC_KEYS = frozenset({
     "CHAMBER_LAB_MODE", "CHAMBER_LAB_GRADIENTS", "CHAMBER_LAB_MEASURED_MARGIN_C",
     "CHAMBER_OPERATIONAL_MODE", "CHAMBER_H02_PERMIT_FILE", "CHAMBER_H02_TRUSTED_KEY",
     "CHAMBER_H02_WITNESS", "CHAMBER_GUI_COMMIT", "CHAMBER_DRIVER_COMMIT",
+    "CHAMBER_SIMULATOR_HOST", "CHAMBER_SIMULATOR_PORT",
+    "CHAMBER_SIMULATOR_TEMP_MIN_C", "CHAMBER_SIMULATOR_TEMP_MAX_C",
 })
 
 
@@ -127,8 +129,22 @@ class ChamberRuntime:
         from chamber_web.security.guards import AuthorizedChamber
         from chamber_web.services.manual_control import ManualControlService
 
-        config = ChamberConfig(self.chamber_id, backend_id_for(adapter_key),
-                               hil.address if hil is not None else None)
+        simulator_host = (env.get("CHAMBER_SIMULATOR_HOST", "").strip()
+                          if hil is None else "")
+        if adapter_key == "votsch-simulator" and not simulator_host:
+            raise ChamberSafetyError("Vötsch simulator host is required")
+        try:
+            simulator_port = int(env.get("CHAMBER_SIMULATOR_PORT", "2049"))
+            simulator_min = float(env.get("CHAMBER_SIMULATOR_TEMP_MIN_C", "-40"))
+            simulator_max = float(env.get("CHAMBER_SIMULATOR_TEMP_MAX_C", "130"))
+        except (TypeError, ValueError) as exc:
+            raise ChamberSafetyError("Invalid Vötsch simulator connection settings") from exc
+        config = ChamberConfig(
+            self.chamber_id, backend_id_for(adapter_key),
+            hil.address if hil is not None else simulator_host or None,
+            port=simulator_port, temperature_min_c=simulator_min,
+            temperature_max_c=simulator_max,
+        )
         context = AdapterContext(
             config, authorization=hil,
             gradient_writes=lab is not None and lab.gradients,

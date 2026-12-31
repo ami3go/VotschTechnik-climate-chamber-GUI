@@ -299,19 +299,29 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
                 verify_button = ui.button("Verify this IP", icon=lucide_icon("wifi_find")).props(
                     "outline no-caps")
             serial = ui.input("Expected serial number").classes("w-full")
+            ui.label("Operators get full control: manual setpoints and profile runs, "
+                     "within the approved temperature envelope. No independent software "
+                     "watchdog is used. The chamber's own limits, over-temperature "
+                     "protection and emergency stop remain the primary safety layer."
+                     ).classes("text-xs text-orange-9")
+        with ui.column().classes("w-full gap-2") as simulator:
+            simulator_host = ui.input("Docker simulator host", value="127.0.0.1").classes("w-full")
+            simulator_port = ui.number("S!MPAC TCP port", value=2049, min=1,
+                                       max=65535, precision=0).classes("w-full")
+            ui.label(
+                "Explicit software-simulator mode. The Python driver must report a "
+                "SIMULATED model and SIM-* serial. A physical chamber identity is refused; "
+                "there is no physical or in-memory fallback."
+            ).classes("text-xs text-positive")
+        with ui.column().classes("w-full gap-2") as limits:
             with ui.row().classes("w-full gap-3"):
                 temp_min = ui.number("Minimum temperature (°C)", value=15.0,
                                      min=HARD_MIN_C, max=HARD_MAX_C)
                 temp_max = ui.number("Maximum temperature (°C)", value=35.0,
                                      min=HARD_MIN_C, max=HARD_MAX_C)
-            ui.label(f"Envelope within {HARD_MIN_C:g}…{HARD_MAX_C:g} °C, span at most "
-                     f"{MAX_ENVELOPE_SPAN_C:g} °C. The chamber's serial number must match."
+            ui.label(f"Driver setpoint envelope within {HARD_MIN_C:g}…{HARD_MAX_C:g} °C, "
+                     f"span at most {MAX_ENVELOPE_SPAN_C:g} °C."
                      ).classes("text-xs")
-            ui.label("Operators get full control: manual setpoints and profile runs, "
-                     "within the temperature envelope above. No independent software "
-                     "watchdog is used. The chamber's own limits, over-temperature "
-                     "protection and emergency stop remain the primary safety layer."
-                     ).classes("text-xs text-orange-9")
         password = ui.input("Current administrator password", password=True).props(
             "autocomplete=current-password").classes("w-full")
 
@@ -332,6 +342,9 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
         def update_visibility() -> None:
             spec = adapters.get(adapter.value)
             physical.set_visibility(bool(spec and spec.physical))
+            is_votsch_simulator = adapter.value == "votsch-simulator"
+            simulator.set_visibility(is_votsch_simulator)
+            limits.set_visibility(bool(spec and (spec.physical or is_votsch_simulator)))
 
         adapter.on_value_change(lambda _: update_visibility())
         update_visibility()
@@ -339,11 +352,19 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
         async def add() -> None:
             spec = adapters.get(adapter.value)
             try:
+                if adapter.value == "votsch-simulator":
+                    port_value = simulator_port.value
+                    if port_value is None or not float(port_value).is_integer():
+                        raise ValueError("S!MPAC port must be a whole number")
                 settings = ChamberSettings(
                     chamber_type=adapter.value,
                     chamber_id=(chamber_id.value or "").strip(),
                     label=(name.value or "").strip(),
-                    address=(address.value or "").strip() if spec and spec.physical else "",
+                    address=((address.value or "").strip() if spec and spec.physical
+                             else (simulator_host.value or "").strip()
+                             if adapter.value == "votsch-simulator" else ""),
+                    simulator_port=(int(simulator_port.value)
+                                    if adapter.value == "votsch-simulator" else 2049),
                     expected_serial=(serial.value or "").strip() if spec and spec.physical else "",
                     temperature_min_c=float(temp_min.value),
                     temperature_max_c=float(temp_max.value),
@@ -352,7 +373,8 @@ def _render_add_form(registry, admin_tokens, guarded, render_tiles,
                     lab_mode=bool(spec and spec.physical),
                 )
             except (TypeError, ValueError):
-                ui.notify("Temperature limits must be numbers.", color="negative")
+                ui.notify("Connection settings and temperature limits must be valid numbers.",
+                          color="negative")
                 return
             secret = password.value
 

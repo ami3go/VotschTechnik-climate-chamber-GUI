@@ -8,8 +8,8 @@ dynamic = ["version"]
 description = "Vötsch climate chamber driver adapter plugin for the chamber GUI"
 requires-python = ">=3.10"
 # The host GUI (chamber_web) provides the adapter API. The external driver is
-# pinned by the GUI's requirements-hardware.txt; it is imported lazily, so the
-# simulator-only GUI runs without it.
+# pinned by the GUI's requirements-hardware.txt and is imported lazily. The
+# in-memory simulator runs without it; both Vötsch adapters require the driver.
 dependencies = []
 
 [project.optional-dependencies]

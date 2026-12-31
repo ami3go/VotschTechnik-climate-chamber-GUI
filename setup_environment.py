@@ -74,7 +74,7 @@ def install_environment(
         if shutil.which("git") is None:
             raise RuntimeError(
                 "Git is required to install the pinned external Vötsch driver. "
-                "Install Git or use --no-driver for a simulation-only setup."
+                "Install Git or use --no-driver for the in-memory simulator only; the Vötsch Docker simulator also requires this driver."
             )
         requirements.append(root / "requirements-hardware.txt")
     if with_tests:
@@ -132,7 +132,7 @@ def install_environment(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--venv", type=Path, help="Virtual environment directory (default: .venv)")
-    parser.add_argument("--no-driver", action="store_true", help="Skip Git driver; simulation only")
+    parser.add_argument("--no-driver", action="store_true", help="Skip Vötsch driver; in-memory simulator only (Docker simulator unavailable)")
     parser.add_argument("--with-tests", action="store_true", help="Install pinned test and lint libraries")
     parser.add_argument("--browser", action="store_true", help="Download Playwright Chromium (requires --with-tests)")
     parser.add_argument("--run", action="store_true", help="Start the simulated local NiceGUI app after setup")

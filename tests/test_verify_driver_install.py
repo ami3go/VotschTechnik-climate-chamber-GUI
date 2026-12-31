@@ -10,7 +10,7 @@ from unittest import mock
 
 from scripts import verify_driver_install as check
 
-PIN = "b56cfbd54570e66cddf83106505487d3b19d9677"
+PIN = "1eaab46dce01fd88e1dc49b2a7204cbeda6be6fc"
 
 
 class DiscoveryInstallationTests(unittest.TestCase):

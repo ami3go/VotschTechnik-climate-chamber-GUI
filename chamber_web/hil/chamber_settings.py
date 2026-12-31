@@ -15,6 +15,7 @@ the saved file, so scripts and hardware tests keep their explicit behaviour.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -25,13 +26,14 @@ from chamber_web.domain.chamber import ChamberSafetyError, validate_chamber_id
 from chamber_web.hil.commits import detect_driver_commit, detect_gui_commit
 from chamber_web.hil.lab_mode import (LAB_ACKNOWLEDGEMENT, OPERATIONAL_ACKNOWLEDGEMENT)
 from chamber_web.hil.physical import (
-    ACKNOWLEDGEMENT, HilAuthorization, hil_authorization_from_env,
+    ACKNOWLEDGEMENT, HARD_MAX_C, HARD_MIN_C, HilAuthorization, hil_authorization_from_env,
 )
 from chamber_web.security.paths import security_directory
 
 CHAMBER_TYPES = {
     "simulator": "Simulator (no hardware)",
     "votsch": "Vötsch climate chamber (TCP/IP)",
+    "votsch-simulator": "Vötsch Docker simulator (S!MPAC via Python driver)",
 }
 MAX_SETTINGS_BYTES = 16 * 1024
 _HIL_ENV_KEYS = (
@@ -84,6 +86,8 @@ class ChamberSettings:
     saved_at_utc: str = ""
     # Display name on the Chambers page (MC-07); defaults to chamber_id.
     label: str = ""
+    # Used only by the explicit Docker simulator adapter; default S!MPAC port.
+    simulator_port: int = 2049
 
     @property
     def is_simulated(self) -> bool:
@@ -129,6 +133,17 @@ class ChamberSettings:
             return {"CHAMBER_LAB_MODE": LAB_ACKNOWLEDGEMENT}
         return {}
 
+    def adapter_environment(self) -> dict[str, str]:
+        """Per-chamber non-HIL endpoint settings for the explicit driver simulator."""
+        if self.chamber_type != "votsch-simulator":
+            return {}
+        return {
+            "CHAMBER_SIMULATOR_HOST": self.address,
+            "CHAMBER_SIMULATOR_PORT": str(self.simulator_port),
+            "CHAMBER_SIMULATOR_TEMP_MIN_C": repr(float(self.temperature_min_c)),
+            "CHAMBER_SIMULATOR_TEMP_MAX_C": repr(float(self.temperature_max_c)),
+        }
+
     def validate(self) -> HilAuthorization | None:
         """Apply exactly the launch-time HIL rules; None for the simulator."""
         if not isinstance(self.chamber_type, str):
@@ -143,6 +158,21 @@ class ChamberSettings:
             if self.lab_mode or self.operational_mode:
                 raise ChamberSafetyError(
                     "Physical operating modes require a real chamber, not the simulator")
+            if self.chamber_type == "votsch-simulator":
+                host = self.address
+                if (not isinstance(host, str) or not host or host != host.strip()
+                        or len(host) > 255
+                        or any(ch.isspace() or ch in "/@?#" or ord(ch) == 92 for ch in host)):
+                    raise ChamberSafetyError("Vötsch simulator host must be a hostname or IP address")
+                if type(self.simulator_port) is not int or not 1 <= self.simulator_port <= 65535:
+                    raise ChamberSafetyError("Vötsch simulator port must be in 1..65535")
+                low, high = self.temperature_min_c, self.temperature_max_c
+                if (isinstance(low, bool) or isinstance(high, bool)
+                        or not isinstance(low, (int, float))
+                        or not isinstance(high, (int, float))
+                        or not math.isfinite(float(low)) or not math.isfinite(float(high))
+                        or not HARD_MIN_C <= low < high <= HARD_MAX_C):
+                    raise ChamberSafetyError("Vötsch simulator temperature envelope is invalid")
             return None
         validate_chamber_id(self.chamber_id)
         if not (self.person_present_acknowledged or self.lab_mode or self.operational_mode):
@@ -199,6 +229,7 @@ def settings_from_dict(data: dict) -> ChamberSettings:
         chamber_type=str(data["chamber_type"]),
         chamber_id=str(data["chamber_id"]),
         address=str(data["address"]),
+        simulator_port=data.get("simulator_port", 2049),
         expected_serial=str(data["expected_serial"]),
         temperature_min_c=float(data["temperature_min_c"]),
         temperature_max_c=float(data["temperature_max_c"]),
