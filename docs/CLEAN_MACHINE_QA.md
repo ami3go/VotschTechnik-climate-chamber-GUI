@@ -44,6 +44,8 @@ files, restart after `kill -9`, and (with `--tests`) the full offline suite.
 | Date | Machine | Artifact | Result |
 | --- | --- | --- | --- |
 | 2026-12-11 | Ubuntu 24.04.5 `distrobox`, Python 3.12.3, empty home | tag `v1.0.0rc1` (`dc9cf7f`) | **23 checks, 0 failed**; offline suite 1197 passed, 1 skipped |
+| 2026-12-11 | Windows 11 Enterprise LTSC (build 26100) in a **freshly installed** Docker/dockur VM, administrator, network connected | unsigned `1.0.0rc1` bundle from the tag's release build | **32 checks, 0 failed** (`windows_bundle_qa.ps1`) |
+| 2026-12-11 | same VM, **network adapters disabled** (no ping, DNS or HTTPS; verified before the run, restored after) | same bundle, copied into the VM before disconnecting | **32 checks, 0 failed** |
 
 ## Limits
 
