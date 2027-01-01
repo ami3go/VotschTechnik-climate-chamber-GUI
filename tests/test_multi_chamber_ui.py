@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Callable
 
 import pytest
+from nicegui import ui
 from nicegui.testing import User
 
 
@@ -67,15 +68,22 @@ async def test_admin_adds_simulator_without_restart_and_switches_to_it(
     await user.should_see("Backend: fake · sim-2", retries=50)
 
 
+def _field(user: User, kind, label: str):
+    """The one input element of ``kind`` with exactly this label."""
+    found = [e for e in user.find(kind).elements if e.props.get("label") == label]
+    assert len(found) == 1, f"{label}: {len(found)} fields"
+    return found[0]
+
+
 async def test_admin_adds_explicit_votsch_docker_simulator_without_physical_fallback(
         create_user: Callable[[], User], monkeypatch, tmp_path):
     application, user = await _login_admin(create_user, monkeypatch, tmp_path)
     await user.open("/chambers")
-    user.find("Driver adapter").set_value("votsch-simulator")
+    _field(user, ui.select, "Driver").set_value("votsch-simulator")
     user.find("Display name").type("Vötsch Docker simulator")
     user.find("Chamber ID (letters, digits, _ or -)").type("votsch-sim")
-    user.find("Docker simulator host").set_value("127.0.0.1")
-    user.find("S!MPAC TCP port").set_value(2049)
+    _field(user, ui.input, "Docker simulator host").set_value("127.0.0.1")
+    _field(user, ui.number, "S!MPAC TCP port").set_value(2049)
     user.find("Current administrator password").type("admin")
     user.find("Add chamber").click()
     await user.should_see("Chamber votsch-sim saved but offline", retries=50)
@@ -91,6 +99,7 @@ async def test_admin_adds_explicit_votsch_docker_simulator_without_physical_fall
     # in-memory simulator or by a physical Vötsch adapter.
     assert registry.default_id() == "demo-chamber"
     assert slot.settings.is_simulated
+
 
 async def test_viewer_sees_chambers_but_no_add_form(
         create_user: Callable[[], User], monkeypatch, tmp_path):

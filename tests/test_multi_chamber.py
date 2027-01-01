@@ -543,7 +543,7 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ChamberSafetyError, "private"):
             ChamberRegistry(security=self.security,
                             deployment_policy=DeploymentPolicy.from_env({}),
-                            process_env=env, adapters=self.adapters,
+                            process_env=env, adapters=AdapterRegistry(),
                             catalogue=self.root / "chambers.json",
                             legacy_settings=self.root / "chamber_settings.json",
                             runtime_options={"lease_directory": self.root / "leases"})
