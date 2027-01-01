@@ -109,13 +109,13 @@
       "version": "0.4.6"
     },
     {
-      "filename": "docutils-0.23-py3-none-any.whl",
+      "filename": "docutils-0.23.2-py3-none-any.whl",
       "license": "NOASSERTION",
       "name": "docutils",
       "requires_python": ">=3.9",
-      "sha256": "25d013af9bf23bc1c7b2b093dff4208166c53a94786c9e447808335ef1185fea",
-      "url": "https://files.pythonhosted.org/packages/32/91/30151a39f7570f448ed84529390628a651d7f27c87d73c9b887f8189695e/docutils-0.23-py3-none-any.whl",
-      "version": "0.23"
+      "sha256": "6a1fd7a2f948c0f79c004e7667a1e33a7bd201c3eacdcdede797bf5d5ac23d57",
+      "url": "https://files.pythonhosted.org/packages/47/c2/147f3302953496a8cd6e4ae53f51b8d1633e684f3bf2f298507a7e9cf5eb/docutils-0.23.2-py3-none-any.whl",
+      "version": "0.23.2"
     },
     {
       "filename": "fastapi-0.161.1-py3-none-any.whl",

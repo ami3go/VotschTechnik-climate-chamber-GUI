@@ -11,6 +11,12 @@ separately and are never implied by a version number.
 
 ## [Unreleased]
 
+### Security
+- Shipped `docutils` upgraded 0.23 → 0.23.2 in the reviewed W02 runtime
+  closure (CVE-2026-144963, CVE-2026-144966; both fixed in 0.23.1). The
+  `orjson` 3.13.0 advisories (PYSEC-2026-4403 to 4406) have no fixed release
+  and remain open.
+
 ## [1.0.0rc1] — 2026-12-11 (release candidate, unsigned)
 
 First versioned NiceGUI web release candidate. Replaces the retired Tkinter
