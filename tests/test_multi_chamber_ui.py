@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Callable
 
 import pytest
+from nicegui import ui
 from nicegui.testing import User
 
 
@@ -65,6 +66,39 @@ async def test_admin_adds_simulator_without_restart_and_switches_to_it(
     # Switch: the dashboard is now bound to the new chamber.
     user.find(marker="open-sim-2").click()
     await user.should_see("Backend: fake · sim-2", retries=50)
+
+
+def _field(user: User, kind, label: str):
+    """The one input element of ``kind`` with exactly this label."""
+    found = [e for e in user.find(kind).elements if e.props.get("label") == label]
+    assert len(found) == 1, f"{label}: {len(found)} fields"
+    return found[0]
+
+
+async def test_admin_adds_explicit_votsch_docker_simulator_without_physical_fallback(
+        create_user: Callable[[], User], monkeypatch, tmp_path):
+    application, user = await _login_admin(create_user, monkeypatch, tmp_path)
+    await user.open("/chambers")
+    _field(user, ui.select, "Driver").set_value("votsch-simulator")
+    user.find("Display name").type("Vötsch Docker simulator")
+    user.find("Chamber ID (letters, digits, _ or -)").type("votsch-sim")
+    _field(user, ui.input, "Docker simulator host").set_value("127.0.0.1")
+    _field(user, ui.number, "S!MPAC TCP port").set_value(2049)
+    user.find("Current administrator password").type("admin")
+    user.find("Add chamber").click()
+    await user.should_see("Chamber votsch-sim saved but offline", retries=50)
+
+    registry = application.chamber_registry()
+    slot = registry.slot("votsch-sim")
+    assert not slot.online
+    assert slot.settings.chamber_type == "votsch-simulator"
+    assert slot.settings.address == "127.0.0.1"
+    assert slot.settings.simulator_port == 2049
+    assert registry.get("demo-chamber") is not None
+    # Failed simulator connection stays offline; it is never replaced by the
+    # in-memory simulator or by a physical Vötsch adapter.
+    assert registry.default_id() == "demo-chamber"
+    assert slot.settings.is_simulated
 
 
 async def test_viewer_sees_chambers_but_no_add_form(
@@ -214,7 +248,7 @@ async def test_admin_checks_for_plugin_updates_from_a_local_index(
     await user.should_see("Automotive temperature standards", retries=30)
     user.find(marker="check-updates").click()
     await user.should_see("1 update available", retries=50)
-    await user.should_see("votsch (driver adapter) 1.0.0 → 9.0.0: update available",
+    await user.should_see("votsch (driver adapter) 1.1.0 → 9.0.0: update available",
                           retries=30)
     await user.should_see("automotive (profile library) 1.1.0: up to date", retries=30)
 

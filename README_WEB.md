@@ -53,7 +53,7 @@ Optional script arguments:
 - `--with-tests`: install pinned pytest, pytest-asyncio, ruff and Playwright.
 - `--with-tests --browser`: also download Chromium for browser tests. On Linux,
   required system browser libraries must be present or installed separately.
-- `--no-driver`: simulation-only installation without Git/external driver.
+- `--no-driver`: built-in in-memory simulator only; disables both Vötsch adapters because the Docker simulator uses the Python driver.
 - `--run`: launch the local simulated GUI after dependency installation.
 - `--venv PATH`: choose a custom venv; a non-venv directory is never overwritten.
 - `--recreate`: delete and rebuild the venv (refused unless it contains `pyvenv.cfg`).

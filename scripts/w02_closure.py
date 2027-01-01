@@ -943,8 +943,11 @@ def hydrate_reviewed_closure(requirements: Path, lock: Path, manifest: Path,
                 ])
                 if result.returncode != 0 or not destination.is_file():
                     raise ClosureError("cannot fetch reviewed wheel: " + artifact.filename)
-            if sha256_file(destination) != artifact.sha256:
-                raise ClosureError("reviewed wheel digest mismatch: " + artifact.filename)
+            actual_sha256 = sha256_file(destination)
+            if actual_sha256 != artifact.sha256:
+                raise ClosureError(
+                    "reviewed wheel digest mismatch: " + artifact.filename
+                    + "; actual sha256=" + actual_sha256)
             metadata = wheel_metadata(destination)
             if (_normalise(metadata.get("name", "")) != _normalise(artifact.name)
                     or metadata.get("version") != artifact.version):

@@ -120,7 +120,7 @@ class ChamberRegistry:
             return env
         return chamber_environment(self._process_env, {
             **settings.hil_environment(), **settings.h02_environment(),
-            **settings.lab_environment()})
+            **settings.lab_environment(), **settings.adapter_environment()})
 
     def _load(self) -> None:
         env_chamber = any(self._process_env.get(k, "").strip() for k in _HIL_ENV_KEYS)
@@ -184,6 +184,15 @@ class ChamberRegistry:
                 raise ChamberSafetyError(f"Chamber id {settings.chamber_id!r} is already used")
             hil = other.runtime.hil if other.runtime is not None else None
             if settings.is_simulated:
+                if settings.chamber_type == "votsch-simulator":
+                    other_settings = other.settings
+                    if (other_settings is not None
+                            and other_settings.chamber_type == "votsch-simulator"
+                            and other_settings.address == settings.address
+                            and other_settings.simulator_port == settings.simulator_port):
+                        raise ChamberSafetyError(
+                            f"Simulator endpoint {settings.address}:{settings.simulator_port} "
+                            f"is already used by chamber {other.chamber_id!r}")
                 continue
             address = hil.address if hil else (other.settings.address if other.settings else "")
             serial = hil.expected_serial if hil else (

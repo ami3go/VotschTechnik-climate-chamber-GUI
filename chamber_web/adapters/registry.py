@@ -32,9 +32,9 @@ def simulated_ramp_range() -> tuple[float, float] | None:
 
 def make_backend(config: ChamberConfig, *, allow_test_backend: bool = False):
     # Only this adapter registry checks model-specific connection requirements.
-    if config.backend_id == "votsch" and not config.address:
+    if config.backend_id in {"votsch", "votsch-simulator"} and not config.address:
         raise ChamberSafetyError("Vötsch endpoint required")
-    if config.backend_id != "votsch" and config.address:
+    if config.backend_id not in {"votsch", "votsch-simulator"} and config.address:
         raise ChamberSafetyError("Unexpected endpoint for simulation backend")
     # Localized imports keep services/domain independent of manufacturer modules.
     if config.backend_id == "fake":
@@ -44,6 +44,13 @@ def make_backend(config: ChamberConfig, *, allow_test_backend: bool = False):
     if config.backend_id == "votsch":
         from .votsch import VotschBackend
         return VotschBackend(config.chamber_id, config.address or "")
+    if config.backend_id == "votsch-simulator":
+        from .votsch import VotschSimulatorBackend
+        return VotschSimulatorBackend(
+            config.chamber_id, config.address or "", port=config.port,
+            temperature_min_c=config.temperature_min_c,
+            temperature_max_c=config.temperature_max_c,
+        )
     if config.backend_id == "alternate_stub" and allow_test_backend:
         from .alternate_stub import AlternateStubBackend
         return AlternateStubBackend(config.chamber_id)
@@ -161,9 +168,14 @@ BUILT_IN_ADAPTERS = (
 # because the bundled folders are appended to the END of ``sys.path``.
 BUNDLED_PLUGINS = {
     "votsch": ("votsch", "chamber_adapter_votsch.adapter", "adapter_spec"),
+    "votsch-simulator": ("votsch", "chamber_adapter_votsch.adapter",
+                         "simulator_adapter_spec"),
 }
 # Distribution names of bundled plugins, for reading an installed update's metadata.
-BUNDLED_DISTRIBUTIONS = {"votsch": "chamber-adapter-votsch"}
+BUNDLED_DISTRIBUTIONS = {
+    "votsch": "chamber-adapter-votsch",
+    "votsch-simulator": "chamber-adapter-votsch",
+}
 BUNDLED_PLUGIN_ROOT = plugin_support.BUNDLED_PLUGIN_ROOT
 
 

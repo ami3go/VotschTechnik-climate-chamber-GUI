@@ -52,7 +52,7 @@ python3 setup_environment.py
 .venv/bin/python main.py
 ```
 
-Open http://127.0.0.1:8080 after starting the server. The setup creates or reuses `.venv`, installs NiceGUI and the commit-pinned external driver, and runs `pip check`. It does not connect to physical hardware. Use `--no-driver` for simulation-only installs, `--with-tests` to install test dependencies, `--with-tests --browser` for Playwright Chromium, or `--run` to start the app after setup. First-time dependency installation needs internet; use the separate [Windows offline packaging procedure](README_OFFLINE_WINDOWS.md) for offline deployments.
+Open http://127.0.0.1:8080 after starting the server. The setup creates or reuses `.venv`, installs NiceGUI and the commit-pinned external driver, and runs `pip check`. It does not connect to physical hardware. Use `--no-driver` for the built-in in-memory simulator only (the Vötsch Docker simulator requires the driver), `--with-tests` to install test dependencies, `--with-tests --browser` for Playwright Chromium, or `--run` to start the app after setup. First-time dependency installation needs internet; use the separate [Windows offline packaging procedure](README_OFFLINE_WINDOWS.md) for offline deployments.
 
 ## Offline administrator credential reset
 

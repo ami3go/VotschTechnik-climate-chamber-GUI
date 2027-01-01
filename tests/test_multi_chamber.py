@@ -77,9 +77,11 @@ class _Point:
 class AdapterRegistryTests(unittest.TestCase):
     def test_built_ins_are_registered(self):
         registry = AdapterRegistry()
-        self.assertEqual({s.key for s in registry.available()}, {"simulator", "votsch"})
+        self.assertEqual({s.key for s in registry.available()},
+                         {"simulator", "votsch", "votsch-simulator"})
         self.assertFalse(registry.is_physical("simulator"))
         self.assertTrue(registry.is_physical("votsch"))
+        self.assertFalse(registry.is_physical("votsch-simulator"))
         with self.assertRaisesRegex(ChamberSafetyError, "Unknown"):
             registry.get("nope")
 
@@ -88,7 +90,13 @@ class AdapterRegistryTests(unittest.TestCase):
         spec = AdapterRegistry().get("votsch")
         self.assertEqual(spec.source, "bundled plugin")
         self.assertIsNotNone(spec.discover)
+        simulator_spec = AdapterRegistry().get("votsch-simulator")
+        self.assertEqual(simulator_spec.source, "bundled plugin")
+        self.assertFalse(simulator_spec.physical)
+        self.assertIsNone(simulator_spec.discover)
         self.assertNotIn("votsch", {s.key for s in AdapterRegistry(bundled=False).available()})
+        self.assertNotIn("votsch-simulator",
+                         {s.key for s in AdapterRegistry(bundled=False).available()})
         # The compatibility alias is the very same module as the plugin backend.
         from chamber_adapter_votsch import backend
 
@@ -250,12 +258,18 @@ class RegistryTests(unittest.TestCase):
         self.security = SecurityStore(self.root / "security")
         self.security.bootstrap_admin("admin_user", PASSWORD)
         self.admin = self.security.login("admin_user", PASSWORD)
-        self.adapters = AdapterRegistry()
+        self.adapters = AdapterRegistry(bundled=False)
         self.adapters.register(physical_spec())
         self.adapters.register(physical_spec("unreachable", UnreachableBackend))
         self.adapters.register(AdapterSpec(
             "stubborn", "Never stops", False,
             lambda ctx: NeverStopsBackend(ctx.config.chamber_id)))
+        self.simulator_configs = []
+        def simulator_factory(ctx):
+            self.simulator_configs.append(ctx.config)
+            return FakeBackend(ctx.config.chamber_id)
+        self.adapters.register(AdapterSpec(
+            "votsch-simulator", "Vötsch Docker simulator", False, simulator_factory))
         # Production has one process-wide driver registry; use this one.
         default = patch("chamber_web.adapters.registry.default_adapter_registry",
                         return_value=self.adapters)
@@ -312,6 +326,30 @@ class RegistryTests(unittest.TestCase):
         again = self.registry()
         self.assertEqual({s.chamber_id: s.online for s in again.slots()},
                          {"demo-chamber": True, "sim-2": True, "hw-1": True})
+
+    def test_votsch_simulator_uses_explicit_endpoint_and_rejects_duplicate_endpoint(self):
+        registry = self.registry()
+        first = ChamberSettings(
+            chamber_type="votsch-simulator", chamber_id="votsch-sim-1",
+            address="127.0.0.1", simulator_port=2049,
+            temperature_min_c=-40.0, temperature_max_c=130.0,
+        )
+        slot = self.add(registry, first)
+        self.assertTrue(slot.online)
+        runtime = registry.get("votsch-sim-1")
+        self.assertFalse(runtime.is_physical)
+        self.assertIsNone(runtime.hil)
+        config = self.simulator_configs[-1]
+        self.assertEqual(config.address, "127.0.0.1")
+        self.assertEqual(config.port, 2049)
+        self.assertEqual((config.temperature_min_c, config.temperature_max_c), (-40.0, 130.0))
+
+        second = replace(first, chamber_id="votsch-sim-2", address="127.0.0.2",
+                         simulator_port=2050)
+        self.assertTrue(self.add(registry, second).online)
+        duplicate = replace(first, chamber_id="votsch-sim-3")
+        with self.assertRaisesRegex(ChamberSafetyError, "already used"):
+            self.add(registry, duplicate)
 
     @staticmethod
     def lan_policy():
@@ -505,7 +543,7 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ChamberSafetyError, "private"):
             ChamberRegistry(security=self.security,
                             deployment_policy=DeploymentPolicy.from_env({}),
-                            process_env=env, adapters=self.adapters,
+                            process_env=env, adapters=AdapterRegistry(),
                             catalogue=self.root / "chambers.json",
                             legacy_settings=self.root / "chamber_settings.json",
                             runtime_options={"lease_directory": self.root / "leases"})

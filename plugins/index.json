@@ -4,7 +4,7 @@
     "votsch": {
       "kind": "driver adapter",
       "package": "chamber-adapter-votsch",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "notes": "Vötsch climate chamber adapter. Hardware: H01 requalification after any update."
     },
     "automotive": {

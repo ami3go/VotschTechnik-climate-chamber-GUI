@@ -41,8 +41,8 @@ class VotschBackend:
             raise ChamberSafetyError("HIL authorization does not match this chamber/endpoint")
         if hil is None and hil_driver_factory is not None:
             raise ChamberSafetyError("HIL driver factory requires a HIL authorization")
-        if gradient_writes and hil is None:
-            raise ChamberSafetyError("Gradient writes require a HIL authorization")
+        if gradient_writes and hil is None and mock_driver_factory is None:
+            raise ChamberSafetyError("Gradient writes require HIL or an explicit simulator driver")
         self._chamber_id = chamber_id
         self._ip = ip
         self._factory = mock_driver_factory
@@ -234,6 +234,111 @@ class VotschBackend:
 
     def set_ramp_down(self, rate_c_per_min: float) -> None:
         self._set_gradient("down", rate_c_per_min)
+
+
+
+class VotschSimulatorBackend(VotschBackend):
+    """Explicit S!MPAC simulator adapter using only the public Python driver.
+
+    The simulator endpoint is never treated as physical HIL. Connection is
+    accepted only when the driver's read-only identity reports both a
+    SIMULATED model marker and a SIM-* serial. There is no physical fallback.
+    """
+
+    def __init__(self, chamber_id: str, host: str, *, port: int = 2049,
+                 temperature_min_c: float = -40.0,
+                 temperature_max_c: float = 130.0,
+                 driver_factory: Callable | None = None):
+        if (not isinstance(host, str) or not host or host != host.strip()
+                or len(host) > 255
+                or any(ch.isspace() or ch in "/@?#" or ord(ch) == 92 for ch in host)):
+            raise ChamberSafetyError("Vötsch simulator host must be a hostname or IP address")
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ChamberSafetyError("Vötsch simulator port must be in 1..65535")
+        if (isinstance(temperature_min_c, bool) or isinstance(temperature_max_c, bool)
+                or not isinstance(temperature_min_c, (int, float))
+                or not isinstance(temperature_max_c, (int, float))
+                or not math.isfinite(float(temperature_min_c))
+                or not math.isfinite(float(temperature_max_c))
+                or not -40 <= temperature_min_c < temperature_max_c <= 130):
+            raise ChamberSafetyError("Vötsch simulator temperature envelope is invalid")
+
+        self._simulator_limits = (float(temperature_min_c), float(temperature_max_c))
+
+        def make_driver():
+            if driver_factory is not None:
+                return driver_factory()
+            from VotschTechnikClimateChamber import ClimateChamber
+            return ClimateChamber(
+                host, self._simulator_limits[0], self._simulator_limits[1],
+                timeout=2, port=port,
+            )
+
+        super().__init__(chamber_id, host, mock_driver_factory=make_driver,
+                         gradient_writes=True)
+
+    def connect(self) -> None:
+        super().connect()
+        driver = self._require()
+        try:
+            model = str(driver.test_system_type).strip()
+            serial = str(driver.serial_number).strip()
+            if "SIMULATED" not in model.upper() or not serial.upper().startswith("SIM-"):
+                raise ChamberIdentityMismatch(
+                    "Endpoint did not identify as the explicit Vötsch software simulator; "
+                    "physical chamber connections are refused")
+            ramp = (float(driver.gradient_up), float(driver.gradient_down))
+            if not all(math.isfinite(rate) and 0 < rate <= 60 for rate in ramp):
+                raise ChamberSafetyError("Simulator gradient readback is unavailable or invalid")
+            outputs = self._enumerate_digital_outputs(driver)
+            self._identity = ChamberIdentity(
+                self._chamber_id, "votsch-simulator", "Vötsch Technik (simulated)",
+                model, serial, is_simulation=True,
+            )
+            self._ramp = ramp
+            self._digital_outputs = outputs
+        except BaseException:
+            try:
+                driver.disconnect()
+            except Exception:
+                pass
+            self._driver = None
+            self._identity = None
+            self._ramp = None
+            self._digital_outputs = ()
+            raise
+
+    def identify(self) -> ChamberIdentity:
+        driver = self._require()
+        if self._identity is None:
+            raise ChamberSafetyError("Vötsch simulator identity has not been verified")
+        model = str(driver.test_system_type).strip()
+        serial = str(driver.serial_number).strip()
+        if model != self._identity.model or serial != self._identity.serial_number:
+            raise ChamberIdentityMismatch("Simulator identity changed during the session")
+        return self._identity
+
+    def capabilities(self) -> ChamberCapabilities:
+        return ChamberCapabilities(
+            self._simulator_limits[0], self._simulator_limits[1],
+            True, True, True,
+            supports_ramp_up=True, supports_ramp_down=True,
+            ramp_up_range_c_per_min=GRADIENT_UP_RANGE_C_PER_MIN,
+            ramp_down_range_c_per_min=GRADIENT_DOWN_RANGE_C_PER_MIN,
+            setpoint_readback_ramp_c_per_min=self._ramp,
+            digital_outputs=self._digital_outputs,
+        )
+
+    def _require_verified_output(self, number: int) -> None:
+        if number not in {item[0] for item in self._digital_outputs}:
+            raise UnsupportedCapability(
+                "Digital output is not reported by the connected simulator")
+
+    def disconnect(self) -> None:
+        try:
+            super().disconnect()
+        finally:
+            self._ramp = None
 
 
 def verify_bundled_driver_import() -> str:

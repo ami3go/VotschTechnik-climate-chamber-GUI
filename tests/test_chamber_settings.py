@@ -143,6 +143,48 @@ class ChamberSettingsTests(unittest.TestCase):
         self.assertIsNone(hil_authorization_from_env(env))
         self.assertEqual(source, "default")
 
+
+    def test_votsch_docker_simulator_is_non_hil_and_persists_driver_endpoint(self):
+        settings = ChamberSettings(
+            chamber_type="votsch-simulator", chamber_id="sim-votsch",
+            address="127.0.0.1", simulator_port=2049,
+            temperature_min_c=-40.0, temperature_max_c=130.0,
+        )
+        self.assertTrue(settings.is_simulated)
+        self.assertEqual(settings.hil_environment(), {})
+        self.assertEqual(settings.adapter_environment(), {
+            "CHAMBER_SIMULATOR_HOST": "127.0.0.1",
+            "CHAMBER_SIMULATOR_PORT": "2049",
+            "CHAMBER_SIMULATOR_TEMP_MIN_C": "-40.0",
+            "CHAMBER_SIMULATOR_TEMP_MAX_C": "130.0",
+        })
+        saved = self.save(settings)
+        loaded = load_settings(self.path)
+        self.assertEqual(loaded.chamber_type, "votsch-simulator")
+        self.assertEqual(loaded.simulator_port, 2049)
+        self.assertEqual(loaded.address, "127.0.0.1")
+        self.assertEqual(effective_hil_environment({}, self.path), ({}, "chamber settings"))
+        self.assertEqual(saved, loaded)
+
+    def test_votsch_simulator_rejects_invalid_endpoint_and_limits(self):
+        valid = ChamberSettings(
+            chamber_type="votsch-simulator", chamber_id="sim-votsch",
+            address="127.0.0.1", simulator_port=2049,
+            temperature_min_c=-40.0, temperature_max_c=130.0,
+        )
+        for invalid in (
+            replace(valid, address="http://127.0.0.1"),
+            replace(valid, address=""),
+            replace(valid, simulator_port=0),
+            replace(valid, simulator_port=True),
+            replace(valid, temperature_min_c=-41.0),
+            replace(valid, temperature_max_c=131.0),
+            replace(valid, temperature_min_c=130.0, temperature_max_c=130.0),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ChamberSafetyError):
+                self.save(invalid)
+        self.assertFalse(self.path.exists())
+
     def test_environment_overrides_saved_settings(self):
         self.save()
         env = {"CHAMBER_HIL_ADDRESS": "10.0.0.5"}
