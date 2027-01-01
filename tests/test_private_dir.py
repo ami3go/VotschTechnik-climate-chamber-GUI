@@ -33,7 +33,8 @@ class FakeWindows:
 
     def __call__(self, arguments):
         self.calls.append(list(arguments))
-        if arguments[0] == "whoami":
+        # On Windows the helper passes the System32 path; match on the tool name.
+        if Path(arguments[0]).stem.lower() == "whoami":
             if not self.whoami_ok:
                 return subprocess.CompletedProcess(arguments, 1, b"", b"")
             return subprocess.CompletedProcess(
@@ -46,6 +47,10 @@ class FakeWindows:
 
     def grants(self):
         return [c for c in self.calls if "/grant:r" in c]
+
+    @staticmethod
+    def tool(call):
+        return Path(call[0]).stem.lower()
 
 
 class SddlTests(unittest.TestCase):
@@ -71,6 +76,18 @@ class SddlTests(unittest.TestCase):
             self.assertEqual(read_sddl(Path("C:/anything")), INHERITED_SDDL)
 
 
+class SystemToolPathTests(unittest.TestCase):
+    def test_tools_are_taken_from_system32_so_a_planted_exe_in_the_cwd_is_not_run(self):
+        with tempfile.TemporaryDirectory() as root:
+            system32 = Path(root) / "System32"
+            system32.mkdir()
+            (system32 / "icacls.exe").write_bytes(b"")
+            with patch.dict("os.environ", {"SystemRoot": root}):
+                self.assertEqual(private_dir._tool("icacls"), str(system32 / "icacls.exe"))
+                # a tool that is not there keeps its bare name (only reachable off Windows)
+                self.assertEqual(private_dir._tool("whoami"), "whoami")
+
+
 class EnsurePrivateDirectoryTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -92,7 +109,8 @@ class EnsurePrivateDirectoryTests(unittest.TestCase):
         ensure_private_directory(target)
         self.assertTrue(target.is_dir())
         (call,) = fake.grants()
-        self.assertEqual(call[0:3], ["icacls", str(self.root / "chamber"), "/inheritance:r"])
+        self.assertEqual([fake.tool(call), call[1], call[2]],
+                         ["icacls", str(self.root / "chamber"), "/inheritance:r"])
         self.assertEqual(sorted(call[4:]), sorted([
             "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", f"*{USER_SID}:(OI)(CI)F"]))
         self.assertNotIn(str(self.root), [c[1] for c in fake.grants()])  # pre-existing parent untouched
